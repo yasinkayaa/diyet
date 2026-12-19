@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Calculator, Plus, RotateCcw } from 'lucide-react';
+import { Calculator, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { MEAL_PLANS } from '../data/mealPlans';
 import { WORKOUT_SESSIONS } from '../data/workouts';
 import type { ActivityLevel, DailyLog, PlanId, UserProfile } from '../types';
@@ -9,7 +9,9 @@ interface CalorieCalculatorViewProps {
   profile: UserProfile;
   todayLog: DailyLog;
   onUpdateProfile: (patch: Partial<UserProfile>) => void;
-  onUpdateExtraCalories: (kcal: number) => void;
+  onAddExtraFood: (name: string, kcal: number) => void;
+  onRemoveExtraFood: (itemId: string) => void;
+  onClearExtraFoods: () => void;
   onSelectPlan: (plan: PlanId) => void;
 }
 
@@ -38,10 +40,14 @@ export function CalorieCalculatorView({
   profile,
   todayLog,
   onUpdateProfile,
-  onUpdateExtraCalories,
+  onAddExtraFood,
+  onRemoveExtraFood,
+  onClearExtraFoods,
   onSelectPlan,
 }: CalorieCalculatorViewProps) {
+  const [customExtraName, setCustomExtraName] = useState('');
   const [customExtraInput, setCustomExtraInput] = useState('');
+  const extraItems = todayLog.extraItems ?? [];
 
   // Mifflin-St Jeor Equation
   const calc = useMemo(() => {
@@ -388,7 +394,7 @@ export function CalorieCalculatorView({
           {todayLog.extraCalories > 0 && (
             <button
               type="button"
-              onClick={() => onUpdateExtraCalories(0)}
+              onClick={onClearExtraFoods}
               className="inline-flex items-center gap-1.5 text-xs text-slate-500 hover:text-slate-800 self-start"
             >
               <RotateCcw className="w-3.5 h-3.5" />
@@ -445,7 +451,7 @@ export function CalorieCalculatorView({
               <button
                 key={item.label}
                 type="button"
-                onClick={() => onUpdateExtraCalories(todayLog.extraCalories + item.kcal)}
+                onClick={() => onAddExtraFood(item.label, item.kcal)}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs text-slate-700 bg-slate-50 border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors"
               >
                 <Plus className="w-3 h-3 text-teal-700" />
@@ -458,30 +464,69 @@ export function CalorieCalculatorView({
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              const val = Number(customExtraInput);
+              const val = Math.round(Number(customExtraInput));
               if (Number.isFinite(val) && val > 0 && val <= 3000) {
-                onUpdateExtraCalories(Math.min(5000, todayLog.extraCalories + Math.round(val)));
+                onAddExtraFood(customExtraName.trim() || 'Özel Ek Yemek', val);
+                setCustomExtraName('');
                 setCustomExtraInput('');
               }
             }}
-            className="flex items-center gap-2 max-w-sm pt-1"
+            className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 max-w-xl pt-1"
           >
             <input
+              type="text"
+              maxLength={80}
+              placeholder="Ürün / yemek adı (örn. 1 dilim kek)"
+              value={customExtraName}
+              onChange={(e) => setCustomExtraName(e.target.value)}
+              className="flex-1 px-3 py-1.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
+            />
+            <input
               type="number"
+              required
               min={1}
               max={3000}
-              placeholder="Özel kalori ekle (örn. 180)"
+              placeholder="Kalori (örn. 180)"
               value={customExtraInput}
               onChange={(e) => setCustomExtraInput(e.target.value)}
-              className="flex-1 px-3 py-1.5 text-xs font-mono-num border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
+              className="w-full sm:w-36 px-3 py-1.5 text-xs font-mono-num border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
             />
             <button
               type="submit"
               className="px-3.5 py-1.5 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
-              Kalori Ekle
+              Ekle
             </button>
           </form>
+
+          {extraItems.length > 0 && (
+            <ul className="divide-y divide-slate-100 border border-slate-200 rounded-lg overflow-hidden mt-3">
+              {extraItems.map((item) => (
+                <li
+                  key={item.id}
+                  className="px-3.5 py-2 flex items-center justify-between gap-3 text-xs bg-slate-50/40"
+                >
+                  <div className="min-w-0">
+                    <span className="font-medium text-slate-900">{item.name}</span>
+                    <span className="text-slate-400 ml-2 font-mono-num">{item.timeLabel}</span>
+                  </div>
+                  <div className="flex items-center gap-2.5 shrink-0">
+                    <span className="font-mono-num font-semibold text-amber-700">
+                      +{item.kcal} kcal
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onRemoveExtraFood(item.id)}
+                      aria-label={`${item.name} sil`}
+                      className="p-1 text-slate-400 hover:text-rose-700 rounded"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       </section>
     </div>

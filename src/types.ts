@@ -113,6 +113,13 @@ export interface UserProfile {
   calorieDeficit: number;
 }
 
+export interface ExtraFoodItem {
+  id: string;
+  name: string;
+  kcal: number;
+  timeLabel: string;
+}
+
 export interface DailyLog {
   dateKey: string;
   planDay: number;
@@ -122,6 +129,7 @@ export interface DailyLog {
   steps: number;
   stepSource: StepSource;
   extraCalories: number;
+  extraItems?: ExtraFoodItem[];
   workoutCompleted: boolean;
   workoutCode: WorkoutCode;
 }

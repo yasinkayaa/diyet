@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from '@supabase/supabase-js';
 import {
+  Bell,
   Calculator,
   CalendarDays,
   Dumbbell,
@@ -21,6 +22,11 @@ import { AuthModal } from './components/AuthModal';
 import { CalorieCalculatorView } from './components/CalorieCalculatorView';
 import { MarketListView } from './components/MarketListView';
 import { MealPlanView } from './components/MealPlanView';
+import {
+  MobileAppAndRemindersModal,
+  OfflineBanner,
+  PWAInstallSidebarControl,
+} from './components/MobileAppAndRemindersModal';
 import { WalkingTrackerView } from './components/WalkingTrackerView';
 import { WorkoutPlanView } from './components/WorkoutPlanView';
 import { isSupabaseConfigured, supabase } from './lib/supabase';
@@ -38,6 +44,7 @@ import {
 } from './services/storageService';
 import type {
   DailyLog,
+  ExtraFoodItem,
   MealSlot,
   PantryCheck,
   PlanId,
@@ -46,6 +53,13 @@ import type {
   WorkoutCode,
 } from './types';
 import { parseUrlStepSync } from './utils/healthSync';
+import {
+  dispatchSystemNotification,
+  evaluateDueReminders,
+  loadReminderSettings,
+  saveReminderSettings,
+  type ReminderSettings,
+} from './utils/reminders';
 
 type ActiveSection = 'meals' | 'market' | 'walking' | 'calculator' | 'workout';
 
@@ -76,6 +90,10 @@ export default function App() {
   const [marketJumpDay, setMarketJumpDay] = useState<number | null>(null);
   const [workoutJumpCode, setWorkoutJumpCode] = useState<'A' | 'B' | 'C' | null>(null);
   const [agendaOpen, setAgendaOpen] = useState(false);
+  const [remindersModalOpen, setRemindersModalOpen] = useState(false);
+  const [reminderSettings, setReminderSettings] = useState<ReminderSettings>(() =>
+    loadReminderSettings(),
+  );
   const [programStartDate, setProgramStartDate] = useState<string>(() =>
     loadProgramStartDate(getTodayDateKey()),
   );
@@ -159,7 +177,13 @@ export default function App() {
         saveLocalProfile(cloud.profile);
 
         setDailyLogs((prev) => {
-          const merged = { ...prev, ...cloud.dailyLogs };
+          const merged: Record<string, DailyLog> = { ...prev };
+          for (const [dateKey, cloudLog] of Object.entries(cloud.dailyLogs)) {
+            merged[dateKey] = {
+              ...cloudLog,
+              extraItems: prev[dateKey]?.extraItems ?? cloudLog.extraItems,
+            };
+          }
           saveLocalLogs(merged);
           return merged;
         });
@@ -350,15 +374,92 @@ export default function App() {
     [profile.selectedDay, profile.activePlan, user],
   );
 
-  const handleUpdateExtraCalories = useCallback(
-    (kcal: number) => {
-      mutateDailyLog(todayKey, (curr) => ({
-        ...curr,
-        extraCalories: Math.max(0, Math.min(5000, Math.round(kcal))),
-      }));
+  // Smart contextual reminder scheduler (checks every 60s and when app returns to foreground)
+  const todayLogRef = useRef<DailyLog>(todayLog);
+  todayLogRef.current = todayLog;
+  useEffect(() => {
+    const checkReminders = () => {
+      const due = evaluateDueReminders(
+        new Date(),
+        todayKey,
+        reminderSettings,
+        todayLogRef.current,
+        profileRef.current,
+      );
+      if (due.length === 0) return;
+
+      for (const item of due) {
+        void dispatchSystemNotification(item.title, item.body, `fitplan-${item.key}`);
+      }
+      setNotice(`${due[0].title}: ${due[0].body}`);
+    };
+
+    checkReminders();
+    const intervalId = window.setInterval(checkReminders, 60_000);
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        checkReminders();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [todayKey, reminderSettings]);
+
+  const handleAddExtraFood = useCallback(
+    (name: string, kcal: number) => {
+      const cleanKcal = Math.max(1, Math.min(3000, Math.round(kcal)));
+      const now = new Date();
+      const timeLabel = `${String(now.getHours()).padStart(2, '0')}:${String(
+        now.getMinutes(),
+      ).padStart(2, '0')}`;
+      const newItem: ExtraFoodItem = {
+        id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        name: name.trim().slice(0, 80) || 'Ek Yiyecek / İçecek',
+        kcal: cleanKcal,
+        timeLabel,
+      };
+      mutateDailyLog(todayKey, (curr) => {
+        const nextItems = [...(curr.extraItems ?? []), newItem];
+        const nextTotal = Math.min(5000, curr.extraCalories + cleanKcal);
+        return {
+          ...curr,
+          extraItems: nextItems,
+          extraCalories: nextTotal,
+        };
+      });
     },
     [mutateDailyLog, todayKey],
   );
+
+  const handleRemoveExtraFood = useCallback(
+    (itemId: string) => {
+      mutateDailyLog(todayKey, (curr) => {
+        const existing = curr.extraItems ?? [];
+        const target = existing.find((it) => it.id === itemId);
+        const nextItems = existing.filter((it) => it.id !== itemId);
+        const nextTotal = target
+          ? Math.max(0, curr.extraCalories - target.kcal)
+          : nextItems.reduce((sum, it) => sum + it.kcal, 0);
+        return {
+          ...curr,
+          extraItems: nextItems,
+          extraCalories: nextTotal,
+        };
+      });
+    },
+    [mutateDailyLog, todayKey],
+  );
+
+  const handleClearExtraFoods = useCallback(() => {
+    mutateDailyLog(todayKey, (curr) => ({
+      ...curr,
+      extraItems: [],
+      extraCalories: 0,
+    }));
+  }, [mutateDailyLog, todayKey]);
 
   const handleToggleWorkoutComplete = useCallback(
     (code: WorkoutCode) => {
@@ -502,6 +603,9 @@ export default function App() {
               {profile.selectedDay}. / 15. Gün
             </span>
           </div>
+          <div className="pt-2">
+            <PWAInstallSidebarControl onOpenModal={() => setRemindersModalOpen(true)} />
+          </div>
         </div>
       </aside>
 
@@ -542,7 +646,17 @@ export default function App() {
             </span>
           </button>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setRemindersModalOpen(true)}
+              aria-label="Bildirimler ve mobil uygulama kurulumu"
+              title="Bildirimler & Mobil Kurulum"
+              className="lg:hidden p-2 text-slate-600 hover:text-teal-800 bg-white border border-slate-200 hover:bg-teal-50 rounded-lg transition-colors shrink-0"
+            >
+              <Bell className="w-4 h-4" />
+            </button>
+
             {user ? (
               <div className="flex items-center gap-3">
                 <span className="hidden sm:inline text-xs text-slate-600 truncate max-w-[180px]">
@@ -596,6 +710,9 @@ export default function App() {
               onSelectDay={(day: number) => updateProfile({ selectedDay: day })}
               onToggleMeal={handleToggleMeal}
               onUpdateWater={handleUpdateWater}
+              onAddExtraFood={handleAddExtraFood}
+              onRemoveExtraFood={handleRemoveExtraFood}
+              onClearExtraFoods={handleClearExtraFoods}
               onJumpToMarketForDay={(day) => {
                 setMarketJumpDay(day);
                 setSection('market');
@@ -632,7 +749,9 @@ export default function App() {
               profile={profile}
               todayLog={todayLog}
               onUpdateProfile={updateProfile}
-              onUpdateExtraCalories={handleUpdateExtraCalories}
+              onAddExtraFood={handleAddExtraFood}
+              onRemoveExtraFood={handleRemoveExtraFood}
+              onClearExtraFoods={handleClearExtraFoods}
               onSelectPlan={(plan) => {
                 updateProfile({ activePlan: plan });
                 setNotice('Aktif beslenme menünüz güncellendi.');
@@ -700,6 +819,21 @@ export default function App() {
           setSection('workout');
         }}
       />
+
+      {/* Mobile App (PWA) & Smart Reminders Modal */}
+      <MobileAppAndRemindersModal
+        open={remindersModalOpen}
+        onClose={() => setRemindersModalOpen(false)}
+        settings={reminderSettings}
+        onUpdateSettings={(next) => {
+          setReminderSettings(next);
+          saveReminderSettings(next);
+        }}
+        onNotify={(msg) => setNotice(msg)}
+      />
+
+      {/* Offline Connectivity Indicator */}
+      <OfflineBanner />
 
       {/* Supabase Auth & Setup Modal */}
       <AuthModal

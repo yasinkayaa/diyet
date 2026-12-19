@@ -5,12 +5,23 @@ import {
   ChevronRight,
   Droplets,
   FileText,
+  Plus,
   ShoppingCart,
+  Trash2,
 } from 'lucide-react';
 import { MEAL_PLANS, PDF_PUBLIC_URL } from '../data/mealPlans';
 import { NUTRITION_USAGE_NOTES } from '../data/workouts';
 import type { DailyLog, MealSlot, PantryCheck, PlanId } from '../types';
 import { computeGroceryAnalysis, formatTRY } from '../utils/groceryEngine';
+
+const QUICK_EXTRA_FOODS = [
+  { name: 'Şekerli Türk Kahvesi', kcal: 45 },
+  { name: '1 Dilim Tam Buğday Ekmeği', kcal: 70 },
+  { name: '1 Orta Meyve', kcal: 85 },
+  { name: 'Sütlü Kahve / Latte', kcal: 110 },
+  { name: '1 Avuç Karışık Kuruyemiş', kcal: 160 },
+  { name: '1 Dilim Börek / Poğaça', kcal: 240 },
+];
 
 interface MealPlanViewProps {
   activePlan: PlanId;
@@ -21,6 +32,9 @@ interface MealPlanViewProps {
   onSelectDay: (day: number) => void;
   onToggleMeal: (slot: MealSlot) => void;
   onUpdateWater: (liters: number) => void;
+  onAddExtraFood: (name: string, kcal: number) => void;
+  onRemoveExtraFood: (itemId: string) => void;
+  onClearExtraFoods: () => void;
   onJumpToMarketForDay: (day: number) => void;
 }
 
@@ -33,9 +47,14 @@ export function MealPlanView({
   onSelectDay,
   onToggleMeal,
   onUpdateWater,
+  onAddExtraFood,
+  onRemoveExtraFood,
+  onClearExtraFoods,
   onJumpToMarketForDay,
 }: MealPlanViewProps) {
   const [showNotes, setShowNotes] = useState(false);
+  const [extraName, setExtraName] = useState('');
+  const [extraKcal, setExtraKcal] = useState('');
 
   const planMeta = MEAL_PLANS[activePlan];
   const dayPlan = planMeta.days.find((d) => d.day === selectedDay) ?? planMeta.days[0];
@@ -44,20 +63,37 @@ export function MealPlanView({
     todayLog.planDay === selectedDay && todayLog.planId === activePlan;
 
   const completedMeals = isViewingTodayLogDay ? todayLog.completedMeals : [];
+  const extraItems = todayLog.extraItems ?? [];
 
-  const consumedKcal = useMemo(() => {
+  const consumedMealKcal = useMemo(() => {
     return dayPlan.meals
       .filter((m) => completedMeals.includes(m.slot))
       .reduce((sum, m) => sum + m.kcal, 0);
   }, [dayPlan, completedMeals]);
 
+  const totalConsumedKcal = consumedMealKcal + todayLog.extraCalories;
+
   const dailyPortionCost = useMemo(() => {
     return computeGroceryAnalysis(planMeta.days, selectedDay, selectedDay, pantry, 'portion');
   }, [planMeta.days, selectedDay, pantry]);
 
-  const completionRatio = dayPlan.totalKcal > 0 ? Math.min(100, Math.round((consumedKcal / dayPlan.totalKcal) * 100)) : 0;
+  const completionRatio =
+    dayPlan.totalKcal > 0
+      ? Math.min(100, Math.round((totalConsumedKcal / dayPlan.totalKcal) * 100))
+      : 0;
+  const isOverTarget = totalConsumedKcal > dayPlan.totalKcal;
   const waterGoal = 2.5;
   const waterPct = Math.min(100, Math.round((todayLog.waterLiters / waterGoal) * 100));
+
+  function handleSubmitExtra(e: React.FormEvent) {
+    e.preventDefault();
+    const kcal = Math.round(Number(extraKcal));
+    const trimmed = extraName.trim() || 'Ek Yiyecek / İçecek';
+    if (!Number.isFinite(kcal) || kcal <= 0 || kcal > 3000) return;
+    onAddExtraFood(trimmed, kcal);
+    setExtraName('');
+    setExtraKcal('');
+  }
 
   return (
     <div className="space-y-8">
@@ -172,23 +208,36 @@ export function MealPlanView({
       {/* KPI Strip: Daily Macros, Completion, Water & Cheapest Day Cost */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between gap-3">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-slate-500">Günlük Kalori</span>
-            <span className="text-xs font-mono-num text-teal-700 font-medium">
-              %{completionRatio} tamamlandı
+            <span
+              className={`text-xs font-mono-num font-medium ${
+                isOverTarget ? 'text-amber-700' : 'text-teal-700'
+              }`}
+            >
+              {isOverTarget
+                ? `+${totalConsumedKcal - dayPlan.totalKcal} kcal aşım`
+                : `%${completionRatio} tamamlandı`}
             </span>
           </div>
-          <div className="flex items-baseline gap-2">
+          <div className="flex items-baseline gap-2 flex-wrap">
             <span className="text-2xl font-semibold font-mono-num text-slate-900">
-              {consumedKcal}
+              {totalConsumedKcal}
             </span>
             <span className="text-sm font-mono-num text-slate-400">
               / ≈{dayPlan.totalKcal} kcal
             </span>
+            {todayLog.extraCalories > 0 && (
+              <span className="text-xs font-mono-num text-amber-700">
+                (+{todayLog.extraCalories} ek)
+              </span>
+            )}
           </div>
           <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
             <div
-              className="h-full bg-teal-700 transition-all duration-200"
+              className={`h-full transition-all duration-200 ${
+                isOverTarget ? 'bg-amber-600' : 'bg-teal-700'
+              }`}
               style={{ width: `${completionRatio}%` }}
             />
           </div>
@@ -347,6 +396,134 @@ export function MealPlanView({
           );
         })}
       </div>
+
+      {/* Manual Extra Food / Snack Entry Section */}
+      <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">
+              Gün İçi Ek Ürün / Yemek Ekle
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Menü dışında tükettiğiniz yiyecek ve içecekleri ekleyin; kalorisi bugünkü toplam hesabınıza ve kalori dengesine otomatik katılır.
+            </p>
+          </div>
+          {todayLog.extraCalories > 0 && (
+            <div className="flex items-center gap-3 self-start sm:self-center">
+              <span className="text-sm font-semibold font-mono-num text-amber-700">
+                Toplam +{todayLog.extraCalories} kcal
+              </span>
+              <button
+                type="button"
+                onClick={onClearExtraFoods}
+                className="text-xs text-slate-500 hover:text-rose-700 transition-colors"
+              >
+                Tümünü Temizle
+              </button>
+            </div>
+          )}
+        </div>
+
+        <form
+          onSubmit={handleSubmitExtra}
+          className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end"
+        >
+          <div className="sm:col-span-6">
+            <label className="block text-xs font-medium text-slate-600 mb-1">
+              Yiyecek veya İçecek Adı
+            </label>
+            <input
+              type="text"
+              required
+              maxLength={80}
+              placeholder="Örn. 1 dilim börek, 1 fincan latte, 2 kare bitter çikolata"
+              value={extraName}
+              onChange={(e) => setExtraName(e.target.value)}
+              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
+            />
+          </div>
+          <div className="sm:col-span-3">
+            <label className="block text-xs font-medium text-slate-600 mb-1">
+              Kalori (kcal)
+            </label>
+            <input
+              type="number"
+              required
+              min={1}
+              max={3000}
+              placeholder="Örn. 180"
+              value={extraKcal}
+              onChange={(e) => setExtraKcal(e.target.value)}
+              className="w-full px-3 py-2 text-sm font-mono-num border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
+            />
+          </div>
+          <div className="sm:col-span-3">
+            <button
+              type="submit"
+              className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors whitespace-nowrap"
+            >
+              <Plus className="w-4 h-4" />
+              Bugüne Ekle
+            </button>
+          </div>
+        </form>
+
+        {/* Quick-Add Turkish Presets */}
+        <div className="space-y-2">
+          <span className="text-xs font-medium text-slate-500">Hızlı Ekle</span>
+          <div className="flex flex-wrap items-center gap-2">
+            {QUICK_EXTRA_FOODS.map((preset) => (
+              <button
+                key={preset.name}
+                type="button"
+                onClick={() => onAddExtraFood(preset.name, preset.kcal)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs text-slate-700 bg-slate-50 border border-slate-200 hover:bg-teal-50 hover:border-teal-300 rounded-lg transition-colors"
+              >
+                <Plus className="w-3 h-3 text-teal-700" />
+                {preset.name}
+                <span className="font-mono-num text-slate-400">+{preset.kcal}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Itemized List of Today's Extras */}
+        {extraItems.length > 0 && (
+          <div className="pt-4 border-t border-slate-100 space-y-2">
+            <span className="text-xs font-semibold text-slate-600">
+              Bugün Eklenenler ({extraItems.length} kayıt)
+            </span>
+            <ul className="divide-y divide-slate-100 border border-slate-200 rounded-lg overflow-hidden">
+              {extraItems.map((item) => (
+                <li
+                  key={item.id}
+                  className="px-4 py-2.5 flex items-center justify-between gap-3 text-sm bg-slate-50/40"
+                >
+                  <div className="min-w-0">
+                    <span className="font-medium text-slate-900">{item.name}</span>
+                    <span className="text-xs text-slate-400 ml-2 font-mono-num">
+                      {item.timeLabel}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-3 shrink-0">
+                    <span className="font-mono-num text-xs font-semibold text-amber-700">
+                      +{item.kcal} kcal
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onRemoveExtraFood(item.id)}
+                      aria-label={`${item.name} kaydını sil`}
+                      className="p-1 text-slate-400 hover:text-rose-700 rounded transition-colors"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </section>
 
       {/* Collapsible Usage & Practical Notes from PDF */}
       <div className="bg-white border border-slate-200 rounded-xl p-5">
