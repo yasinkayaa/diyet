@@ -1,0 +1,622 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { User } from '@supabase/supabase-js';
+import {
+  Calculator,
+  CalendarDays,
+  Dumbbell,
+  Footprints,
+  LogIn,
+  LogOut,
+  ShoppingCart,
+} from 'lucide-react';
+import { AuthModal } from './components/AuthModal';
+import { CalorieCalculatorView } from './components/CalorieCalculatorView';
+import { MarketListView } from './components/MarketListView';
+import { MealPlanView } from './components/MealPlanView';
+import { WalkingTrackerView } from './components/WalkingTrackerView';
+import { WorkoutPlanView } from './components/WorkoutPlanView';
+import { supabase } from './lib/supabase';
+import {
+  createEmptyDailyLog,
+  getTodayDateKey,
+  loadCloudUserData,
+  loadLocalState,
+  saveCloudDailyLog,
+  saveCloudPantryCheck,
+  saveCloudProfile,
+  saveLocalLogs,
+  saveLocalPantry,
+  saveLocalProfile,
+} from './services/storageService';
+import type {
+  DailyLog,
+  MealSlot,
+  PantryCheck,
+  PlanId,
+  StepSource,
+  UserProfile,
+  WorkoutCode,
+} from './types';
+import { parseUrlStepSync } from './utils/healthSync';
+
+type ActiveSection = 'meals' | 'market' | 'walking' | 'calculator' | 'workout';
+
+const NAV_ITEMS: {
+  id: ActiveSection;
+  label: string;
+  shortLabel: string;
+  icon: typeof CalendarDays;
+}[] = [
+  { id: 'meals', label: 'Beslenme Planı', shortLabel: 'Menü', icon: CalendarDays },
+  { id: 'market', label: 'Market & Fiyatlar', shortLabel: 'Market', icon: ShoppingCart },
+  { id: 'walking', label: 'Yürüyüş & Adım', shortLabel: 'Adım', icon: Footprints },
+  { id: 'calculator', label: 'Kalori Hesaplayıcı', shortLabel: 'Kalori', icon: Calculator },
+  { id: 'workout', label: 'Direnç Antrenmanı', shortLabel: 'Antrenman', icon: Dumbbell },
+];
+
+export default function App() {
+  const todayKey = useMemo(() => getTodayDateKey(), []);
+  const initialLocal = useMemo(() => loadLocalState(), []);
+
+  const [section, setSection] = useState<ActiveSection>('meals');
+  const [marketJumpDay, setMarketJumpDay] = useState<number | null>(null);
+  const [profile, setProfile] = useState<UserProfile>(initialLocal.profile);
+  const [dailyLogs, setDailyLogs] = useState<Record<string, DailyLog>>(
+    initialLocal.dailyLogs,
+  );
+  const [pantry, setPantry] = useState<Record<string, PantryCheck>>(initialLocal.pantry);
+
+  const [user, setUser] = useState<User | null>(null);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [syncingCloud, setSyncingCloud] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const profileDebounceRef = useRef<number | null>(null);
+  const stepSaveDebounceRef = useRef<number | null>(null);
+  const profileRef = useRef<UserProfile>(profile);
+  profileRef.current = profile;
+
+  const todayLog: DailyLog = useMemo(() => {
+    return (
+      dailyLogs[todayKey] ??
+      createEmptyDailyLog(todayKey, profile.selectedDay, profile.activePlan)
+    );
+  }, [dailyLogs, todayKey, profile.selectedDay, profile.activePlan]);
+
+  // Hydrate Supabase session & subscribe to auth state changes
+  useEffect(() => {
+    if (!supabase) return;
+
+    let active = true;
+
+    async function hydrateUser(nextUser: User | null) {
+      if (!active) return;
+      setUser(nextUser);
+      if (!nextUser) return;
+
+      setSyncingCloud(true);
+      try {
+        const cloud = await loadCloudUserData(nextUser.id, profileRef.current);
+        if (!active) return;
+        setProfile(cloud.profile);
+        saveLocalProfile(cloud.profile);
+
+        setDailyLogs((prev) => {
+          const merged = { ...prev, ...cloud.dailyLogs };
+          saveLocalLogs(merged);
+          return merged;
+        });
+
+        setPantry((prev) => {
+          const merged = { ...prev, ...cloud.pantry };
+          saveLocalPantry(merged);
+          return merged;
+        });
+      } catch (err) {
+        console.warn('Supabase cloud hydrate warning:', err);
+        if (active) {
+          setNotice(
+            'Supabase tabloları okunamadı; supabase/schema.sql dosyasını çalıştırdığınızdan emin olun. Yerel kayıt modu aktif.',
+          );
+        }
+      } finally {
+        if (active) setSyncingCloud(false);
+      }
+    }
+
+    void supabase.auth.getSession().then(({ data }) => {
+      void hydrateUser(data.session?.user ?? null);
+    });
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      void hydrateUser(session?.user ?? null);
+    });
+
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
+  }, []);
+
+  // Persist profile changes (local immediately, cloud debounced >= 1s)
+  const updateProfile = useCallback(
+    (patch: Partial<UserProfile>) => {
+      setProfile((prev) => {
+        const next: UserProfile = {
+          ...prev,
+          ...patch,
+          uid: user?.id ?? prev.uid,
+        };
+        saveLocalProfile(next);
+
+        if (user && supabase) {
+          if (profileDebounceRef.current) {
+            window.clearTimeout(profileDebounceRef.current);
+          }
+          profileDebounceRef.current = window.setTimeout(() => {
+            void saveCloudProfile(user.id, next).catch((err) =>
+              console.warn('Cloud profile save warning:', err),
+            );
+          }, 1000);
+        }
+        return next;
+      });
+    },
+    [user],
+  );
+
+  // Persist daily log updates
+  const mutateDailyLog = useCallback(
+    (
+      targetDateKey: string,
+      updater: (current: DailyLog) => DailyLog,
+      debounceCloud = false,
+    ) => {
+      setDailyLogs((prev) => {
+        const current =
+          prev[targetDateKey] ??
+          createEmptyDailyLog(targetDateKey, profile.selectedDay, profile.activePlan);
+        const nextLog = updater(current);
+        const nextAll = { ...prev, [targetDateKey]: nextLog };
+        saveLocalLogs(nextAll);
+
+        if (user && supabase) {
+          if (debounceCloud) {
+            if (stepSaveDebounceRef.current) {
+              window.clearTimeout(stepSaveDebounceRef.current);
+            }
+            stepSaveDebounceRef.current = window.setTimeout(() => {
+              void saveCloudDailyLog(user.id, nextLog).catch((err) =>
+                console.warn('Cloud log save warning:', err),
+              );
+            }, 1200);
+          } else {
+            void saveCloudDailyLog(user.id, nextLog).catch((err) =>
+              console.warn('Cloud log save warning:', err),
+            );
+          }
+        }
+        return nextAll;
+      });
+    },
+    [profile.selectedDay, profile.activePlan, user],
+  );
+
+  // Check URL deep-link phone sync (?steps=8420&source=ios_health) once on boot
+  useEffect(() => {
+    const syncParams = parseUrlStepSync(window.location.search);
+    if (!syncParams) return;
+
+    const targetDate = syncParams.dateKey ?? todayKey;
+    mutateDailyLog(targetDate, (curr) => ({
+      ...curr,
+      steps: syncParams.steps,
+      stepSource: syncParams.source,
+    }));
+    setSection('walking');
+    setNotice(
+      `Telefonunuzdan ${syncParams.steps.toLocaleString('tr-TR')} adım başarıyla senkronize edildi.`,
+    );
+
+    const cleanUrl = `${window.location.origin}${window.location.pathname}`;
+    window.history.replaceState({}, '', cleanUrl);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleToggleMeal = useCallback(
+    (slot: MealSlot) => {
+      mutateDailyLog(todayKey, (curr) => {
+        const isSameDayAndPlan =
+          curr.planDay === profile.selectedDay && curr.planId === profile.activePlan;
+        const baseMeals = isSameDayAndPlan ? curr.completedMeals : [];
+        const exists = baseMeals.includes(slot);
+        const completedMeals = exists
+          ? baseMeals.filter((m) => m !== slot)
+          : [...baseMeals, slot];
+        return {
+          ...curr,
+          planDay: profile.selectedDay,
+          planId: profile.activePlan,
+          completedMeals,
+        };
+      });
+    },
+    [mutateDailyLog, todayKey, profile.selectedDay, profile.activePlan],
+  );
+
+  const handleUpdateWater = useCallback(
+    (liters: number) => {
+      mutateDailyLog(todayKey, (curr) => ({
+        ...curr,
+        waterLiters: Math.round(Math.max(0, Math.min(10, liters)) * 100) / 100,
+      }));
+    },
+    [mutateDailyLog, todayKey],
+  );
+
+  const handleUpdateSteps = useCallback(
+    (steps: number, source: StepSource, dateKey = todayKey) => {
+      const clamped = Math.max(0, Math.min(100000, Math.round(steps)));
+      mutateDailyLog(
+        dateKey,
+        (curr) => ({
+          ...curr,
+          steps: clamped,
+          stepSource: source,
+        }),
+        source === 'sensor',
+      );
+    },
+    [mutateDailyLog, todayKey],
+  );
+
+  const handleBulkImportSteps = useCallback(
+    (records: Record<string, number>) => {
+      const entries = Object.entries(records)
+        .sort(([a], [b]) => b.localeCompare(a))
+        .slice(0, 30);
+
+      setDailyLogs((prev) => {
+        const nextAll = { ...prev };
+        for (const [dateKey, steps] of entries) {
+          const curr =
+            nextAll[dateKey] ??
+            createEmptyDailyLog(dateKey, profile.selectedDay, profile.activePlan);
+          const updated: DailyLog = {
+            ...curr,
+            steps: Math.max(0, Math.min(100000, Math.round(steps))),
+            stepSource: 'file_import',
+          };
+          nextAll[dateKey] = updated;
+          if (user && supabase) {
+            void saveCloudDailyLog(user.id, updated).catch((err) =>
+              console.warn('Cloud import save warning:', err),
+            );
+          }
+        }
+        saveLocalLogs(nextAll);
+        return nextAll;
+      });
+    },
+    [profile.selectedDay, profile.activePlan, user],
+  );
+
+  const handleUpdateExtraCalories = useCallback(
+    (kcal: number) => {
+      mutateDailyLog(todayKey, (curr) => ({
+        ...curr,
+        extraCalories: Math.max(0, Math.min(5000, Math.round(kcal))),
+      }));
+    },
+    [mutateDailyLog, todayKey],
+  );
+
+  const handleToggleWorkoutComplete = useCallback(
+    (code: WorkoutCode) => {
+      mutateDailyLog(todayKey, (curr) => {
+        const alreadySame = curr.workoutCompleted && curr.workoutCode === code;
+        return {
+          ...curr,
+          workoutCompleted: !alreadySame,
+          workoutCode: alreadySame ? '' : code,
+        };
+      });
+    },
+    [mutateDailyLog, todayKey],
+  );
+
+  const mutatePantryItem = useCallback(
+    (ingredientId: string, updater: (curr: PantryCheck) => PantryCheck) => {
+      setPantry((prev) => {
+        const curr: PantryCheck = prev[ingredientId] ?? {
+          ingredientId,
+          checked: false,
+          customPriceBim: -1,
+          customPriceA101: -1,
+          customPriceSok: -1,
+          customPriceMigros: -1,
+        };
+        const nextItem = updater(curr);
+        const nextAll = { ...prev, [ingredientId]: nextItem };
+        saveLocalPantry(nextAll);
+        if (user && supabase) {
+          void saveCloudPantryCheck(user.id, nextItem).catch((err) =>
+            console.warn('Cloud pantry save warning:', err),
+          );
+        }
+        return nextAll;
+      });
+    },
+    [user],
+  );
+
+  const handleTogglePantryCheck = useCallback(
+    (ingredientId: string) => {
+      mutatePantryItem(ingredientId, (curr) => ({
+        ...curr,
+        checked: !curr.checked,
+      }));
+    },
+    [mutatePantryItem],
+  );
+
+  const handleUpdateCustomPrices = useCallback(
+    (
+      ingredientId: string,
+      prices: { bim: number; a101: number; sok: number; migros: number },
+    ) => {
+      mutatePantryItem(ingredientId, (curr) => ({
+        ...curr,
+        customPriceBim: prices.bim,
+        customPriceA101: prices.a101,
+        customPriceSok: prices.sok,
+        customPriceMigros: prices.migros,
+      }));
+    },
+    [mutatePantryItem],
+  );
+
+  const handleResetCustomPrices = useCallback(
+    (ingredientId: string) => {
+      mutatePantryItem(ingredientId, (curr) => ({
+        ...curr,
+        customPriceBim: -1,
+        customPriceA101: -1,
+        customPriceSok: -1,
+        customPriceMigros: -1,
+      }));
+    },
+    [mutatePantryItem],
+  );
+
+  async function handleSignOut() {
+    if (!supabase) return;
+    await supabase.auth.signOut();
+    setNotice('Çıkış yapıldı. Yerel kayıt modu aktif.');
+  }
+
+  const activeNavMeta = NAV_ITEMS.find((n) => n.id === section) ?? NAV_ITEMS[0];
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900 flex">
+      {/* Desktop Left Sidebar (252px) */}
+      <aside className="hidden lg:flex lg:flex-col lg:w-[252px] lg:fixed lg:inset-y-0 bg-white border-r border-slate-200 z-20">
+        <div className="h-16 px-6 flex items-center border-b border-slate-200">
+          <button
+            type="button"
+            onClick={() => setSection('meals')}
+            className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+          >
+            FitPlan 15
+          </button>
+        </div>
+
+        <nav className="flex-1 px-3 py-5 space-y-1" aria-label="Ana menü">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const isActive = section === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setMarketJumpDay(null);
+                  setSection(item.id);
+                }}
+                className={`w-full flex items-center gap-3 px-3 py-2.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap ${
+                  isActive
+                    ? 'bg-teal-50 text-teal-800'
+                    : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                }`}
+              >
+                <Icon
+                  className={`w-4 h-4 shrink-0 ${
+                    isActive ? 'text-teal-700' : 'text-slate-400'
+                  }`}
+                />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="p-4 border-t border-slate-200 space-y-2 text-xs text-slate-500">
+          <div className="flex items-center justify-between">
+            <span>Bugünkü Adım</span>
+            <span className="font-mono-num font-semibold text-slate-900">
+              {todayLog.steps.toLocaleString('tr-TR')}
+            </span>
+          </div>
+          <div className="flex items-center justify-between">
+            <span>Aktif Gün</span>
+            <span className="font-mono-num font-semibold text-slate-900">
+              {profile.selectedDay}. / 15. Gün
+            </span>
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Content Shell */}
+      <div className="flex-1 lg:pl-[252px] flex flex-col min-w-0">
+        {/* Strict 3-Zone Single-Row Top Bar */}
+        <header className="sticky top-0 z-10 h-16 bg-white/95 backdrop-blur-xs border-b border-slate-200 px-4 sm:px-8 flex items-center justify-between gap-8">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="lg:hidden font-display text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
+              FitPlan 15
+            </span>
+            <span className="hidden lg:inline text-sm text-slate-500 whitespace-nowrap shrink-0">
+              FitPlan 15
+            </span>
+            <span className="text-slate-300" aria-hidden="true">
+              /
+            </span>
+            <span className="text-sm font-medium text-slate-900 truncate">
+              {activeNavMeta.label}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-3 shrink-0">
+            {user ? (
+              <div className="flex items-center gap-3">
+                <span className="hidden sm:inline text-xs text-slate-600 truncate max-w-[180px]">
+                  {syncingCloud ? 'Eşitleniyor...' : user.email}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleSignOut}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  Çıkış
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setAuthModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                Bulut Eşitle
+              </button>
+            )}
+          </div>
+        </header>
+
+        {/* Optional Transient Notice */}
+        {notice && (
+          <div className="bg-teal-50 border-b border-teal-200 px-4 sm:px-8 py-2.5 flex items-center justify-between gap-4 text-xs text-teal-900">
+            <span>{notice}</span>
+            <button
+              type="button"
+              onClick={() => setNotice(null)}
+              className="font-medium text-teal-800 hover:underline whitespace-nowrap shrink-0"
+            >
+              Kapat
+            </button>
+          </div>
+        )}
+
+        {/* Active Workspace Viewport */}
+        <main className="flex-1 w-full max-w-[1240px] mx-auto px-4 sm:px-8 py-8 pb-24 lg:pb-12">
+          {section === 'meals' && (
+            <MealPlanView
+              activePlan={profile.activePlan}
+              selectedDay={profile.selectedDay}
+              todayLog={todayLog}
+              pantry={pantry}
+              onSelectPlan={(plan: PlanId) => updateProfile({ activePlan: plan })}
+              onSelectDay={(day: number) => updateProfile({ selectedDay: day })}
+              onToggleMeal={handleToggleMeal}
+              onUpdateWater={handleUpdateWater}
+              onJumpToMarketForDay={(day) => {
+                setMarketJumpDay(day);
+                setSection('market');
+              }}
+            />
+          )}
+
+          {section === 'market' && (
+            <MarketListView
+              activePlan={profile.activePlan}
+              selectedDay={profile.selectedDay}
+              initialScopeDay={marketJumpDay}
+              pantry={pantry}
+              onTogglePantryCheck={handleTogglePantryCheck}
+              onUpdateCustomPrices={handleUpdateCustomPrices}
+              onResetCustomPrices={handleResetCustomPrices}
+            />
+          )}
+
+          {section === 'walking' && (
+            <WalkingTrackerView
+              profile={profile}
+              todayKey={todayKey}
+              todayLog={todayLog}
+              allLogs={dailyLogs}
+              onUpdateSteps={handleUpdateSteps}
+              onBulkImportSteps={handleBulkImportSteps}
+              onUpdateStepGoal={(goal) => updateProfile({ dailyStepGoal: goal })}
+            />
+          )}
+
+          {section === 'calculator' && (
+            <CalorieCalculatorView
+              profile={profile}
+              todayLog={todayLog}
+              onUpdateProfile={updateProfile}
+              onUpdateExtraCalories={handleUpdateExtraCalories}
+              onSelectPlan={(plan) => {
+                updateProfile({ activePlan: plan });
+                setNotice('Aktif beslenme menünüz güncellendi.');
+              }}
+            />
+          )}
+
+          {section === 'workout' && (
+            <WorkoutPlanView
+              todayLog={todayLog}
+              onToggleWorkoutComplete={handleToggleWorkoutComplete}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Compact Mobile Bottom Navigation Bar (56px height) */}
+      <nav
+        aria-label="Mobil menü"
+        className="lg:hidden fixed bottom-0 inset-x-0 h-14 bg-white border-t border-slate-200 grid grid-cols-5 z-20"
+      >
+        {NAV_ITEMS.map((item) => {
+          const Icon = item.icon;
+          const isActive = section === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => {
+                setMarketJumpDay(null);
+                setSection(item.id);
+              }}
+              className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
+                isActive ? 'text-teal-700' : 'text-slate-500'
+              }`}
+            >
+              <Icon className="w-4 h-4" />
+              <span className="truncate max-w-full px-1">{item.shortLabel}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Supabase Auth & Setup Modal */}
+      <AuthModal
+        open={authModalOpen}
+        onClose={() => setAuthModalOpen(false)}
+        onSuccessNotice={(msg) => setNotice(msg)}
+      />
+    </div>
+  );
+}

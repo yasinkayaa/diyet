@@ -1,0 +1,6 @@
+{
+  "name": "FitPlan 15 — Beslenme, Market & Adım Takip",
+  "description": "15 günlük sağlıklı beslenme ve evde direnç antrenmanı planı, güncel Türkiye market fiyat karşılaştırmalı malzeme listesi, kalori hesaplayıcı ve telefon sensörlü adım takip uygulaması.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
