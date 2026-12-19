@@ -43,8 +43,6 @@ VITE_SUPABASE_URL="https://PROJE-ID.supabase.co"
 VITE_SUPABASE_ANON_KEY="eyJhbGciOi..."
 ```
 
-4. *(İsteğe bağlı)* Google ile giriş kullanmak için Supabase Dashboard → **Authentication → Providers → Google** ayarını etkinleştirip sitenizin URL’sini **Redirect URLs** listesine ekleyin.
-
 ## GitHub ve Yayınlama (Vercel / Netlify)
 
 - Repo GitHub’a gönderildiğinde `.github/workflows/ci.yml` her push/PR’da otomatik olarak `npm run lint` ve `npm run build` doğrulamasını çalıştırır.

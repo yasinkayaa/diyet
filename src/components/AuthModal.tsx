@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Database, LogIn, Mail, X } from 'lucide-react';
+import { Database, Mail, X } from 'lucide-react';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 
 interface AuthModalProps {
@@ -58,22 +58,6 @@ export function AuthModal({ open, onClose, onSuccessNotice }: AuthModalProps) {
     }
   }
 
-  async function handleGoogleOAuth() {
-    if (!supabase) return;
-    setLoading(true);
-    setFeedback(null);
-    const { error } = await supabase.auth.signInWithOAuth({
-      provider: 'google',
-      options: {
-        redirectTo: `${window.location.origin}${window.location.pathname}`,
-      },
-    });
-    if (error) {
-      setFeedback(error.message);
-      setLoading(false);
-    }
-  }
-
   return (
     <div
       className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4"
@@ -119,7 +103,7 @@ export function AuthModal({ open, onClose, onSuccessNotice }: AuthModalProps) {
                 <code className="font-mono-num text-slate-900">.env</code> (veya GitHub/Vercel ortam değişkenleri) içine <code className="font-mono-num text-slate-900">VITE_SUPABASE_URL</code> ve <code className="font-mono-num text-slate-900">VITE_SUPABASE_ANON_KEY</code> değerlerini ekleyin.
               </li>
               <li>
-                Sayfayı yenileyip e-posta veya Google ile giriş yaptığınızda tüm verileriniz buluta senkronize olur.
+                Sayfayı yenileyip e-posta ve şifrenizle giriş yaptığınızda tüm verileriniz buluta senkronize olur.
               </li>
             </ol>
             <div className="flex justify-end">
@@ -213,25 +197,6 @@ export function AuthModal({ open, onClose, onSuccessNotice }: AuthModalProps) {
                     : 'Hesap Oluştur'}
               </button>
             </form>
-
-            <div className="relative py-1">
-              <div className="absolute inset-0 flex items-center">
-                <div className="w-full border-t border-slate-200" />
-              </div>
-              <div className="relative flex justify-center text-xs">
-                <span className="bg-white px-2 text-slate-400">veya</span>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              disabled={loading}
-              onClick={handleGoogleOAuth}
-              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors"
-            >
-              <LogIn className="w-3.5 h-3.5" />
-              Google ile Devam Et (Supabase OAuth)
-            </button>
           </div>
         )}
       </div>
