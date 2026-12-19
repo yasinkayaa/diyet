@@ -59,10 +59,35 @@ export interface DayPlan {
   meals: MealItem[];
 }
 
+export type ExerciseAnimationId =
+  | 'goblet_squat'
+  | 'rdl'
+  | 'reverse_lunge'
+  | 'glute_bridge'
+  | 'calf_raise'
+  | 'plank'
+  | 'pushup'
+  | 'single_arm_row'
+  | 'shoulder_press'
+  | 'triceps_extension'
+  | 'biceps_curl'
+  | 'superman'
+  | 'dead_bug'
+  | 'chair_sit_stand'
+  | 'floor_press'
+  | 'step_up'
+  | 'double_arm_row'
+  | 'lateral_raise'
+  | 'bird_dog'
+  | 'side_plank';
+
 export interface ExerciseItem {
+  id: ExerciseAnimationId;
   name: string;
   setsReps: string;
   notes: string;
+  targetMuscles: string;
+  isometric?: boolean;
 }
 
 export interface WorkoutSession {

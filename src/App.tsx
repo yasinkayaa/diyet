@@ -9,6 +9,14 @@ import {
   LogOut,
   ShoppingCart,
 } from 'lucide-react';
+import {
+  AgendaDrawer,
+  formatHeaderDateLong,
+  formatHeaderDateShort,
+  getPlanDayForDate,
+  loadProgramStartDate,
+  saveProgramStartDate,
+} from './components/AgendaDrawer';
 import { AuthModal } from './components/AuthModal';
 import { CalorieCalculatorView } from './components/CalorieCalculatorView';
 import { MarketListView } from './components/MarketListView';
@@ -55,11 +63,22 @@ const NAV_ITEMS: {
 ];
 
 export default function App() {
-  const todayKey = useMemo(() => getTodayDateKey(), []);
+  const [nowDate, setNowDate] = useState<Date>(() => new Date());
+  const todayKey = useMemo(() => {
+    const y = nowDate.getFullYear();
+    const m = String(nowDate.getMonth() + 1).padStart(2, '0');
+    const d = String(nowDate.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }, [nowDate]);
   const initialLocal = useMemo(() => loadLocalState(), []);
 
   const [section, setSection] = useState<ActiveSection>('meals');
   const [marketJumpDay, setMarketJumpDay] = useState<number | null>(null);
+  const [workoutJumpCode, setWorkoutJumpCode] = useState<'A' | 'B' | 'C' | null>(null);
+  const [agendaOpen, setAgendaOpen] = useState(false);
+  const [programStartDate, setProgramStartDate] = useState<string>(() =>
+    loadProgramStartDate(getTodayDateKey()),
+  );
   const [profile, setProfile] = useState<UserProfile>(initialLocal.profile);
   const [dailyLogs, setDailyLogs] = useState<Record<string, DailyLog>>(
     initialLocal.dailyLogs,
@@ -70,6 +89,26 @@ export default function App() {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [syncingCloud, setSyncingCloud] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+
+  // Keep current date fresh across midnight
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const next = new Date();
+      setNowDate((prev) =>
+        prev.getDate() === next.getDate() &&
+        prev.getMonth() === next.getMonth() &&
+        prev.getFullYear() === next.getFullYear()
+          ? prev
+          : next,
+      );
+    }, 60_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const todayPlanDayFromAgenda = useMemo(
+    () => getPlanDayForDate(todayKey, programStartDate),
+    [todayKey, programStartDate],
+  );
 
   const profileDebounceRef = useRef<number | null>(null);
   const stepSaveDebounceRef = useRef<number | null>(null);
@@ -469,7 +508,7 @@ export default function App() {
       {/* Main Content Shell */}
       <div className="flex-1 lg:pl-[252px] flex flex-col min-w-0">
         {/* Strict 3-Zone Single-Row Top Bar */}
-        <header className="sticky top-0 z-10 h-16 bg-white/95 backdrop-blur-xs border-b border-slate-200 px-4 sm:px-8 flex items-center justify-between gap-8">
+        <header className="sticky top-0 z-10 h-16 bg-white/95 backdrop-blur-xs border-b border-slate-200 px-4 sm:px-8 flex items-center justify-between gap-4 sm:gap-8">
           <div className="flex items-center gap-2 min-w-0">
             <span className="lg:hidden font-display text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
               FitPlan 15
@@ -477,13 +516,31 @@ export default function App() {
             <span className="hidden lg:inline text-sm text-slate-500 whitespace-nowrap shrink-0">
               FitPlan 15
             </span>
-            <span className="text-slate-300" aria-hidden="true">
+            <span className="hidden sm:inline text-slate-300" aria-hidden="true">
               /
             </span>
-            <span className="text-sm font-medium text-slate-900 truncate">
+            <span className="hidden sm:inline text-sm font-medium text-slate-900 truncate">
               {activeNavMeta.label}
             </span>
           </div>
+
+          {/* Center Zone: Live Current Date & Interactive Agenda Trigger */}
+          <button
+            type="button"
+            onClick={() => setAgendaOpen(true)}
+            aria-label="Güncel tarih ve 15 günlük ajandayı aç"
+            className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-50 hover:bg-teal-50 hover:text-teal-800 border border-slate-200 hover:border-teal-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
+          >
+            <CalendarDays className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+            <span className="hidden md:inline">{formatHeaderDateLong(nowDate)}</span>
+            <span className="md:hidden">{formatHeaderDateShort(nowDate)}</span>
+            <span className="hidden sm:inline text-slate-300" aria-hidden="true">
+              ·
+            </span>
+            <span className="hidden sm:inline font-mono-num text-teal-700 font-semibold">
+              {todayPlanDayFromAgenda ?? profile.selectedDay}. Gün
+            </span>
+          </button>
 
           <div className="flex items-center gap-3 shrink-0">
             {user ? (
@@ -586,6 +643,7 @@ export default function App() {
           {section === 'workout' && (
             <WorkoutPlanView
               todayLog={todayLog}
+              initialSessionCode={workoutJumpCode}
               onToggleWorkoutComplete={handleToggleWorkoutComplete}
             />
           )}
@@ -618,6 +676,30 @@ export default function App() {
           );
         })}
       </nav>
+
+      {/* Interactive Monthly Agenda Drawer */}
+      <AgendaDrawer
+        open={agendaOpen}
+        onClose={() => setAgendaOpen(false)}
+        todayKey={todayKey}
+        programStartDate={programStartDate}
+        onChangeProgramStartDate={(nextDate) => {
+          setProgramStartDate(nextDate);
+          saveProgramStartDate(nextDate);
+        }}
+        activePlan={profile.activePlan}
+        selectedPlanDay={profile.selectedDay}
+        dailyLogs={dailyLogs}
+        dailyStepGoal={profile.dailyStepGoal}
+        onOpenPlanDay={(day) => {
+          updateProfile({ selectedDay: day });
+          setSection('meals');
+        }}
+        onOpenWorkout={(code) => {
+          setWorkoutJumpCode(code);
+          setSection('workout');
+        }}
+      />
 
       {/* Supabase Auth & Setup Modal */}
       <AuthModal
