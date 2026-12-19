@@ -1,9 +1,10 @@
-import { useMemo, useState } from 'react';
-import { Calculator, Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { useMemo } from 'react';
+import { Calculator, RotateCcw } from 'lucide-react';
 import { MEAL_PLANS } from '../data/mealPlans';
 import { WORKOUT_SESSIONS } from '../data/workouts';
 import type { ActivityLevel, DailyLog, PlanId, UserProfile } from '../types';
 import { estimateWalkingMetrics } from '../utils/healthSync';
+import { SmartExtraFoodForm } from './SmartExtraFoodForm';
 
 interface CalorieCalculatorViewProps {
   profile: UserProfile;
@@ -26,16 +27,6 @@ const ACTIVITY_FACTORS: Record<ActivityLevel, { label: string; factor: number; d
   active: { label: 'Çok Aktif', factor: 1.725, desc: 'Haftada 5-6 yoğun antrenman + yüksek adım' },
 };
 
-const QUICK_EXTRAS = [
-  { label: 'Sade Türk Kahvesi / Çay', kcal: 5 },
-  { label: '1 Dilim Tam Buğday Ekmeği', kcal: 70 },
-  { label: '1 Haşlanmış Yumurta', kcal: 75 },
-  { label: '10 Çiğ Badem', kcal: 70 },
-  { label: '1 Orta Meyve', kcal: 85 },
-  { label: '1 Kase Yoğurt (150 g)', kcal: 95 },
-  { label: '1 Fincan Sütlü Kahve', kcal: 110 },
-];
-
 export function CalorieCalculatorView({
   profile,
   todayLog,
@@ -45,8 +36,6 @@ export function CalorieCalculatorView({
   onClearExtraFoods,
   onSelectPlan,
 }: CalorieCalculatorViewProps) {
-  const [customExtraName, setCustomExtraName] = useState('');
-  const [customExtraInput, setCustomExtraInput] = useState('');
   const extraItems = todayLog.extraItems ?? [];
 
   // Mifflin-St Jeor Equation
@@ -442,91 +431,12 @@ export function CalorieCalculatorView({
           </div>
         </div>
 
-        <div className="space-y-3 pt-2 border-t border-slate-100">
-          <span className="text-xs font-medium text-slate-600">
-            Menü Dışı Ekstra Ekle
-          </span>
-          <div className="flex flex-wrap items-center gap-2">
-            {QUICK_EXTRAS.map((item) => (
-              <button
-                key={item.label}
-                type="button"
-                onClick={() => onAddExtraFood(item.label, item.kcal)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs text-slate-700 bg-slate-50 border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors"
-              >
-                <Plus className="w-3 h-3 text-teal-700" />
-                {item.label}
-                <span className="font-mono-num text-slate-400">+{item.kcal}</span>
-              </button>
-            ))}
-          </div>
-
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              const val = Math.round(Number(customExtraInput));
-              if (Number.isFinite(val) && val > 0 && val <= 3000) {
-                onAddExtraFood(customExtraName.trim() || 'Özel Ek Yemek', val);
-                setCustomExtraName('');
-                setCustomExtraInput('');
-              }
-            }}
-            className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 max-w-xl pt-1"
-          >
-            <input
-              type="text"
-              maxLength={80}
-              placeholder="Ürün / yemek adı (örn. 1 dilim kek)"
-              value={customExtraName}
-              onChange={(e) => setCustomExtraName(e.target.value)}
-              className="flex-1 px-3 py-1.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
-            />
-            <input
-              type="number"
-              required
-              min={1}
-              max={3000}
-              placeholder="Kalori (örn. 180)"
-              value={customExtraInput}
-              onChange={(e) => setCustomExtraInput(e.target.value)}
-              className="w-full sm:w-36 px-3 py-1.5 text-xs font-mono-num border border-slate-200 rounded-lg focus:outline-none focus:border-teal-600"
-            />
-            <button
-              type="submit"
-              className="px-3.5 py-1.5 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              Ekle
-            </button>
-          </form>
-
-          {extraItems.length > 0 && (
-            <ul className="divide-y divide-slate-100 border border-slate-200 rounded-lg overflow-hidden mt-3">
-              {extraItems.map((item) => (
-                <li
-                  key={item.id}
-                  className="px-3.5 py-2 flex items-center justify-between gap-3 text-xs bg-slate-50/40"
-                >
-                  <div className="min-w-0">
-                    <span className="font-medium text-slate-900">{item.name}</span>
-                    <span className="text-slate-400 ml-2 font-mono-num">{item.timeLabel}</span>
-                  </div>
-                  <div className="flex items-center gap-2.5 shrink-0">
-                    <span className="font-mono-num font-semibold text-amber-700">
-                      +{item.kcal} kcal
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => onRemoveExtraFood(item.id)}
-                      aria-label={`${item.name} sil`}
-                      className="p-1 text-slate-400 hover:text-rose-700 rounded"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
+        <div className="space-y-3 pt-4 border-t border-slate-100">
+          <SmartExtraFoodForm
+            extraItems={extraItems}
+            onAddExtraFood={onAddExtraFood}
+            onRemoveExtraFood={onRemoveExtraFood}
+          />
         </div>
       </section>
     </div>

@@ -12,10 +12,22 @@ export interface ReminderSettings {
   walkingTime: string;
   workoutEnabled: boolean;
   workoutTime: string;
+  postWorkoutProteinEnabled: boolean;
+  postWorkoutProteinTime: string;
   shoppingEnabled: boolean;
   shoppingTime: string;
+  waterMorningEnabled: boolean;
+  waterMorningTime: string;
   waterEnabled: boolean;
   waterTime: string;
+  mealPrepEnabled: boolean;
+  mealPrepTime: string;
+  kitchenCloseEnabled: boolean;
+  kitchenCloseTime: string;
+  sleepEnabled: boolean;
+  sleepTime: string;
+  weighInEnabled: boolean;
+  weighInTime: string;
 }
 
 export const DEFAULT_REMINDER_SETTINGS: ReminderSettings = {
@@ -25,14 +37,26 @@ export const DEFAULT_REMINDER_SETTINGS: ReminderSettings = {
   ogleTime: '13:00',
   ikindiTime: '16:30',
   aksamTime: '19:30',
+  waterMorningEnabled: true,
+  waterMorningTime: '08:15',
+  waterEnabled: true,
+  waterTime: '15:00',
   walkingEnabled: true,
   walkingTime: '18:00',
   workoutEnabled: true,
   workoutTime: '17:00',
+  postWorkoutProteinEnabled: true,
+  postWorkoutProteinTime: '19:00',
   shoppingEnabled: true,
   shoppingTime: '11:00',
-  waterEnabled: true,
-  waterTime: '15:00',
+  mealPrepEnabled: true,
+  mealPrepTime: '20:30',
+  kitchenCloseEnabled: true,
+  kitchenCloseTime: '21:30',
+  sleepEnabled: true,
+  sleepTime: '22:45',
+  weighInEnabled: true,
+  weighInTime: '08:00',
 };
 
 const LS_REMINDER_SETTINGS = 'fitplan15_reminders_v1';
@@ -126,7 +150,7 @@ export interface TriggeredReminder {
 
 /**
  * Evaluates smart contextual reminders for the current minute:
- * only fires reminders for tasks that are NOT yet completed today!
+ * only fires reminders for tasks that are NOT yet completed today.
  */
 export function evaluateDueReminders(
   now: Date,
@@ -140,17 +164,38 @@ export function evaluateDueReminders(
   const nowMinutes = now.getHours() * 60 + now.getMinutes();
   const sent = getSentSet(todayKey);
   const due: TriggeredReminder[] = [];
+  const weekday = now.getDay();
 
   const checkWindow = (key: string, timeStr: string, title: string, body: string) => {
     if (sent.has(key)) return;
     const targetMin = parseMinutes(timeStr);
-    // Trigger if within [targetMin, targetMin + 90 min] so returning to the app shortly after still catches it
     if (nowMinutes >= targetMin && nowMinutes <= targetMin + 90) {
       markSent(todayKey, key);
       due.push({ key, title, body });
     }
   };
 
+  // Haftalık sabah tartısı ve bel ölçümü (Pazar 08:00)
+  if (settings.weighInEnabled && weekday === 0) {
+    checkWindow(
+      'weekly_weigh_in',
+      settings.weighInTime,
+      'Haftalık Sabah Tartısı & Bel Ölçümü',
+      'Sabah aç karnına tartılıp güncel kilonu Kalori Hesaplayıcıya kaydet. Bel çevresi takibi yağ kaybının en iyi göstergesidir.',
+    );
+  }
+
+  // Sabah güne su ile başlangıç (08:15)
+  if (settings.waterMorningEnabled && todayLog.waterLiters < 0.5) {
+    checkWindow(
+      'water_morning',
+      settings.waterMorningTime,
+      'Güne Suyla Başla',
+      'Güne 1-2 bardak su içerek metabolizmanı uyandır. Günlük hedefin 2,5 L.',
+    );
+  }
+
+  // 4 Öğün Hatırlatıcısı
   if (settings.mealsEnabled) {
     if (!todayLog.completedMeals.includes('sabah')) {
       checkWindow(
@@ -165,7 +210,7 @@ export function evaluateDueReminders(
         'meal_ogle',
         settings.ogleTime,
         'Öğle Öğünü Zamanı',
-        `${profile.selectedDay}. Gün ana öğünün seni bekliyor. Öğününü tüketince işaretlemeyi unutma.`,
+        `${profile.selectedDay}. Gün ana öğünün seni bekliyor. Tüketince işaretlemeyi unutma.`,
       );
     }
     if (!todayLog.completedMeals.includes('ikindi')) {
@@ -186,6 +231,7 @@ export function evaluateDueReminders(
     }
   }
 
+  // Öğleden sonra su hatırlatması (15:00)
   if (settings.waterEnabled && todayLog.waterLiters < 1.5) {
     checkWindow(
       'water_midday',
@@ -195,23 +241,34 @@ export function evaluateDueReminders(
     );
   }
 
-  if (settings.workoutEnabled && !todayLog.workoutCompleted) {
-    const schedule = WEEKLY_WALKING_SCHEDULE.find((w) => w.dayIndex === now.getDay());
-    if (
-      schedule &&
-      (schedule.workoutCode === 'A' ||
-        schedule.workoutCode === 'B' ||
-        schedule.workoutCode === 'C')
-    ) {
-      checkWindow(
-        `workout_${schedule.workoutCode}`,
-        settings.workoutTime,
-        `Antrenman ${schedule.workoutCode} İçin Hazırlan`,
-        `Bugün ${schedule.day}: ${schedule.plan}. Animasyonlu hareket planı hazır.`,
-      );
-    }
+  // Direnç antrenmanı hazırlığı (Pzt/Çar/Cum 17:00)
+  const schedule = WEEKLY_WALKING_SCHEDULE.find((w) => w.dayIndex === weekday);
+  const isResistanceDay =
+    schedule &&
+    (schedule.workoutCode === 'A' ||
+      schedule.workoutCode === 'B' ||
+      schedule.workoutCode === 'C');
+
+  if (settings.workoutEnabled && !todayLog.workoutCompleted && isResistanceDay) {
+    checkWindow(
+      `workout_${schedule.workoutCode}`,
+      settings.workoutTime,
+      `Antrenman ${schedule.workoutCode} İçin Hazırlan`,
+      `Bugün ${schedule.day}: ${schedule.plan}. Animasyonlu hareket planı hazır.`,
+    );
   }
 
+  // Antrenman sonrası protein penceresi (Pzt/Çar/Cum 19:00)
+  if (settings.postWorkoutProteinEnabled && isResistanceDay) {
+    checkWindow(
+      'post_workout_protein',
+      settings.postWorkoutProteinTime,
+      'Antrenman Sonrası Protein Zamanı',
+      'Kas kütleni korumak için antrenmandan sonraki 2 saat içinde protein kaynağı (yoğurt, tavuk, yumurta, kefir) tüket.',
+    );
+  }
+
+  // Yürüyüş / adım hedefi (18:00)
   if (settings.walkingEnabled && todayLog.steps < profile.dailyStepGoal) {
     const remaining = profile.dailyStepGoal - todayLog.steps;
     checkWindow(
@@ -224,13 +281,43 @@ export function evaluateDueReminders(
     );
   }
 
-  // Shopping reminder on Wednesday (3) and Saturday (6)
-  if (settings.shoppingEnabled && (now.getDay() === 3 || now.getDay() === 6)) {
+  // Market alışverişi (Çarşamba ve Cumartesi 11:00)
+  if (settings.shoppingEnabled && (weekday === 3 || weekday === 6)) {
     checkWindow(
       'shopping_check',
       settings.shoppingTime,
       'Market Alışverişini Unutma',
       'Önümüzdeki 3 günün malzemelerini BİM, A101, ŞOK ve Migros fiyat karşılaştırmasıyla kontrol et.',
+    );
+  }
+
+  // Ertesi gün ön hazırlık — baklagil ıslatma / chia (20:30)
+  if (settings.mealPrepEnabled) {
+    checkWindow(
+      'next_day_prep',
+      settings.mealPrepTime,
+      'Yarınki Menü İçin Ön Hazırlık',
+      'Yarının menüsünde baklagil, chia veya bulgur/kinoa varsa şimdiden ıslatıp hazırlayabilirsin.',
+    );
+  }
+
+  // Gece mutfak kapanışı (21:30)
+  if (settings.kitchenCloseEnabled) {
+    checkWindow(
+      'kitchen_close',
+      settings.kitchenCloseTime,
+      'Mutfak Kapanışı · Gece Atıştırmasına Dur',
+      'Gece atıştırmasından kaçınmak yağ yakımını hızlandırır. Şekersiz bitki çayı veya su serbest.',
+    );
+  }
+
+  // Uyku & toparlanma (22:45)
+  if (settings.sleepEnabled) {
+    checkWindow(
+      'sleep_recovery',
+      settings.sleepTime,
+      'Uyku & Kas Toparlanması Zamanı',
+      '7–8 saat kaliteli uyku iştah hormonlarını dengeler ve kas korunmasını destekler.',
     );
   }
 
@@ -247,7 +334,7 @@ function formatIcsDateLocal(d: Date, hhmm: string): string {
 }
 
 /**
- * Exports a native .ics calendar file containing recurring daily & weekly alarms
+ * Exports a native .ics calendar file containing all active recurring daily & weekly alarms
  * for iPhone Calendar / Google Calendar so notifications fire even when the browser is closed.
  */
 export function downloadRemindersIcs(settings: ReminderSettings): void {
@@ -275,23 +362,41 @@ export function downloadRemindersIcs(settings: ReminderSettings): void {
     );
   };
 
+  if (settings.weighInEnabled) {
+    addEvent('weighin', 'FitPlan 15: Haftalık Sabah Tartısı & Bel Ölçümü', 'Aç karnına tartıl ve kilonu uygulamada güncelle.', settings.weighInTime, 'FREQ=WEEKLY;BYDAY=SU;COUNT=8');
+  }
+  if (settings.waterMorningEnabled) {
+    addEvent('water-am', 'FitPlan 15: Güne Suyla Başla', 'Sabah 1-2 bardak su içerek güne başla.', settings.waterMorningTime, 'FREQ=DAILY;COUNT=15');
+  }
   if (settings.mealsEnabled) {
     addEvent('sabah', 'FitPlan 15: Sabah Öğünü', 'Günün sabah öğününü kaçırma ve işaretle.', settings.sabahTime, 'FREQ=DAILY;COUNT=15');
     addEvent('ogle', 'FitPlan 15: Öğle Öğünü', 'Günün ana öğün zamanı.', settings.ogleTime, 'FREQ=DAILY;COUNT=15');
     addEvent('ikindi', 'FitPlan 15: İkindi Ara Öğünü', 'Ara öğününü tüket, antrenman öncesi enerji topla.', settings.ikindiTime, 'FREQ=DAILY;COUNT=15');
     addEvent('aksam', 'FitPlan 15: Akşam Öğünü', 'Günün akşam öğününü tamamla.', settings.aksamTime, 'FREQ=DAILY;COUNT=15');
   }
-  if (settings.walkingEnabled) {
-    addEvent('walking', 'FitPlan 15: Günlük Yürüyüş Hedefi', 'Bugün 10.000 adım hedefine ulaşmayı unutma.', settings.walkingTime, 'FREQ=DAILY;COUNT=15');
+  if (settings.waterEnabled) {
+    addEvent('water-pm', 'FitPlan 15: Su İçme Hatırlatması', 'Günde 2–2,5 litre su hedefin için su iç.', settings.waterTime, 'FREQ=DAILY;COUNT=15');
   }
   if (settings.workoutEnabled) {
     addEvent('workout', 'FitPlan 15: Evde Direnç Antrenmanına Hazırlan', 'Pazartesi (A), Çarşamba (B), Cuma (C) direnç antrenmanı.', settings.workoutTime, 'FREQ=WEEKLY;BYDAY=MO,WE,FR;COUNT=12');
   }
+  if (settings.postWorkoutProteinEnabled) {
+    addEvent('post-protein', 'FitPlan 15: Antrenman Sonrası Protein', 'Kas koruması için antrenman sonrası 2 saat içinde protein al.', settings.postWorkoutProteinTime, 'FREQ=WEEKLY;BYDAY=MO,WE,FR;COUNT=12');
+  }
+  if (settings.walkingEnabled) {
+    addEvent('walking', 'FitPlan 15: Günlük Yürüyüş Hedefi', 'Bugün 10.000 adım hedefine ulaşmayı unutma.', settings.walkingTime, 'FREQ=DAILY;COUNT=15');
+  }
   if (settings.shoppingEnabled) {
     addEvent('shopping', 'FitPlan 15: Market Alışverişini Unutma', 'En ucuz market karşılaştırmasına göre malzeme listeni kontrol et.', settings.shoppingTime, 'FREQ=WEEKLY;BYDAY=WE,SA;COUNT=6');
   }
-  if (settings.waterEnabled) {
-    addEvent('water', 'FitPlan 15: Su İçme Hatırlatması', 'Günde 2–2,5 litre su hedefin için su iç.', settings.waterTime, 'FREQ=DAILY;COUNT=15');
+  if (settings.mealPrepEnabled) {
+    addEvent('mealprep', 'FitPlan 15: Yarınki Menü Ön Hazırlığı', 'Baklagil ıslatma, chia veya bulgur/kinoa hazırlığını kontrol et.', settings.mealPrepTime, 'FREQ=DAILY;COUNT=15');
+  }
+  if (settings.kitchenCloseEnabled) {
+    addEvent('kitchenclose', 'FitPlan 15: Mutfak Kapanışı', 'Gece atıştırmasına son; şekersiz bitki çayı ve su serbest.', settings.kitchenCloseTime, 'FREQ=DAILY;COUNT=15');
+  }
+  if (settings.sleepEnabled) {
+    addEvent('sleep', 'FitPlan 15: Uyku & Toparlanma Zamanı', '7–8 saat uyku yağ yakımı ve kas toparlanması için kritik.', settings.sleepTime, 'FREQ=DAILY;COUNT=15');
   }
 
   const ics = [

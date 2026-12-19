@@ -5,12 +5,14 @@ import {
   CalendarPlus,
   Check,
   Download,
+  RotateCcw,
   Smartphone,
   WifiOff,
   X,
 } from 'lucide-react';
 import { useOnlineStatus, usePWAInstall } from '../hooks/usePWAInstall';
 import {
+  DEFAULT_REMINDER_SETTINGS,
   dispatchSystemNotification,
   downloadRemindersIcs,
   type ReminderSettings,
@@ -217,157 +219,214 @@ export function MobileAppAndRemindersModal({
               </p>
             )}
 
-            {/* Reminder Schedule Rules */}
-            <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden text-xs">
-              {/* Meals */}
-              <div className="p-4 space-y-3 bg-white">
-                <label className="flex items-center justify-between gap-3 cursor-pointer">
-                  <div>
-                    <span className="font-semibold text-slate-900 block">
-                      Öğünü Kaçırma Hatırlatıcıları
-                    </span>
-                    <span className="text-slate-500">
-                      İşaretlenmemiş sabah, öğle, ikindi ve akşam öğünleri için uyarır
-                    </span>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={settings.mealsEnabled}
-                    onChange={(e) => patch({ mealsEnabled: e.target.checked })}
-                    className="w-4 h-4 accent-teal-700"
-                  />
-                </label>
-
-                {settings.mealsEnabled && (
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
-                    {(
-                      [
-                        ['sabahTime', 'Sabah'],
-                        ['ogleTime', 'Öğle'],
-                        ['ikindiTime', 'İkindi'],
-                        ['aksamTime', 'Akşam'],
-                      ] as const
-                    ).map(([field, label]) => (
-                      <label key={field} className="space-y-1">
-                        <span className="text-[11px] text-slate-500 block">{label}</span>
-                        <input
-                          type="time"
-                          value={settings[field]}
-                          onChange={(e) => patch({ [field]: e.target.value })}
-                          className="w-full font-mono-num px-2 py-1 border border-slate-200 rounded-md text-slate-800"
-                        />
-                      </label>
-                    ))}
-                  </div>
-                )}
+            {/* Reminder Schedule Rules (Chronological Daily & Weekly Flow) */}
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-medium text-slate-600">
+                  Günlük ve Haftalık Hatırlatma Akışı (Uygun saatler hazır işaretlidir)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUpdateSettings({ ...DEFAULT_REMINDER_SETTINGS });
+                    onNotify('Tüm bildirimler önerilen varsayılan saatlere sıfırlandı.');
+                  }}
+                  className="inline-flex items-center gap-1 text-slate-500 hover:text-teal-700 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  Varsayılan Saatlere Sıfırla
+                </button>
               </div>
 
-              {/* Walking */}
-              <div className="p-4 flex flex-wrap items-center justify-between gap-3 bg-white">
-                <label className="flex items-center gap-2.5 cursor-pointer flex-1 min-w-[200px]">
-                  <input
-                    type="checkbox"
-                    checked={settings.walkingEnabled}
-                    onChange={(e) => patch({ walkingEnabled: e.target.checked })}
-                    className="w-4 h-4 accent-teal-700"
-                  />
-                  <div>
-                    <span className="font-semibold text-slate-900 block">
-                      Bugün Yürümedin / Adım Hedefi
-                    </span>
-                    <span className="text-slate-500">
-                      Günlük adım hedefine ulaşılmadıysa kalan adımı hatırlatır
-                    </span>
+              <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden text-xs">
+                {(
+                  [
+                    {
+                      enabledKey: 'weighInEnabled',
+                      timeKey: 'weighInTime',
+                      title: 'Haftalık Sabah Tartısı & Bel Ölçümü (Pazar)',
+                      desc: 'Sabah aç karnına kilo ve bel çevresi takibi yapmayı hatırlatır',
+                      isNew: true,
+                    },
+                    {
+                      enabledKey: 'waterMorningEnabled',
+                      timeKey: 'waterMorningTime',
+                      title: 'Güne Suyla Başla (Her Gün)',
+                      desc: 'Sabah 1–2 bardak su ile metabolizmayı uyandırır (0,5 L altındaysa)',
+                      isNew: true,
+                    },
+                  ] as const
+                ).map((item) => (
+                  <div
+                    key={item.enabledKey}
+                    className="p-3.5 flex flex-wrap items-center justify-between gap-3 bg-white"
+                  >
+                    <label className="flex items-center gap-2.5 cursor-pointer flex-1 min-w-[210px]">
+                      <input
+                        type="checkbox"
+                        checked={settings[item.enabledKey]}
+                        onChange={(e) => patch({ [item.enabledKey]: e.target.checked })}
+                        className="w-4 h-4 accent-teal-700 shrink-0"
+                      />
+                      <div>
+                        <span className="font-semibold text-slate-900 flex items-center gap-2">
+                          {item.title}
+                          {item.isNew && (
+                            <span className="text-[10px] font-medium text-teal-700">
+                              Önerilen
+                            </span>
+                          )}
+                        </span>
+                        <span className="text-slate-500 block">{item.desc}</span>
+                      </div>
+                    </label>
+                    <input
+                      type="time"
+                      value={settings[item.timeKey]}
+                      disabled={!settings[item.enabledKey]}
+                      onChange={(e) => patch({ [item.timeKey]: e.target.value })}
+                      className="font-mono-num px-2 py-1 border border-slate-200 rounded-md text-slate-800 disabled:opacity-40"
+                    />
                   </div>
-                </label>
-                <input
-                  type="time"
-                  value={settings.walkingTime}
-                  disabled={!settings.walkingEnabled}
-                  onChange={(e) => patch({ walkingTime: e.target.value })}
-                  className="font-mono-num px-2 py-1 border border-slate-200 rounded-md text-slate-800 disabled:opacity-40"
-                />
-              </div>
+                ))}
 
-              {/* Workout */}
-              <div className="p-4 flex flex-wrap items-center justify-between gap-3 bg-white">
-                <label className="flex items-center gap-2.5 cursor-pointer flex-1 min-w-[200px]">
-                  <input
-                    type="checkbox"
-                    checked={settings.workoutEnabled}
-                    onChange={(e) => patch({ workoutEnabled: e.target.checked })}
-                    className="w-4 h-4 accent-teal-700"
-                  />
-                  <div>
-                    <span className="font-semibold text-slate-900 block">
-                      Antrenmana Hazırlan (Pzt · Çar · Cum)
-                    </span>
-                    <span className="text-slate-500">
-                      Antrenman A, B ve C günlerinde 1 saat öncesinden uyarır
-                    </span>
-                  </div>
-                </label>
-                <input
-                  type="time"
-                  value={settings.workoutTime}
-                  disabled={!settings.workoutEnabled}
-                  onChange={(e) => patch({ workoutTime: e.target.value })}
-                  className="font-mono-num px-2 py-1 border border-slate-200 rounded-md text-slate-800 disabled:opacity-40"
-                />
-              </div>
+                {/* 4 Meals */}
+                <div className="p-3.5 space-y-3 bg-white">
+                  <label className="flex items-center justify-between gap-3 cursor-pointer">
+                    <div className="flex items-center gap-2.5">
+                      <input
+                        type="checkbox"
+                        checked={settings.mealsEnabled}
+                        onChange={(e) => patch({ mealsEnabled: e.target.checked })}
+                        className="w-4 h-4 accent-teal-700 shrink-0"
+                      />
+                      <div>
+                        <span className="font-semibold text-slate-900 block">
+                          Öğünü Kaçırma Hatırlatıcıları (4 Öğün)
+                        </span>
+                        <span className="text-slate-500">
+                          İşaretlenmemiş sabah, öğle, ikindi ve akşam öğünleri için uyarır
+                        </span>
+                      </div>
+                    </div>
+                  </label>
 
-              {/* Shopping */}
-              <div className="p-4 flex flex-wrap items-center justify-between gap-3 bg-white">
-                <label className="flex items-center gap-2.5 cursor-pointer flex-1 min-w-[200px]">
-                  <input
-                    type="checkbox"
-                    checked={settings.shoppingEnabled}
-                    onChange={(e) => patch({ shoppingEnabled: e.target.checked })}
-                    className="w-4 h-4 accent-teal-700"
-                  />
-                  <div>
-                    <span className="font-semibold text-slate-900 block">
-                      Alışverişi Unutma (Çarşamba · Cumartesi)
-                    </span>
-                    <span className="text-slate-500">
-                      Önümüzdeki günlerin market listesini kontrol etmeyi hatırlatır
-                    </span>
-                  </div>
-                </label>
-                <input
-                  type="time"
-                  value={settings.shoppingTime}
-                  disabled={!settings.shoppingEnabled}
-                  onChange={(e) => patch({ shoppingTime: e.target.value })}
-                  className="font-mono-num px-2 py-1 border border-slate-200 rounded-md text-slate-800 disabled:opacity-40"
-                />
-              </div>
+                  {settings.mealsEnabled && (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pl-6">
+                      {(
+                        [
+                          ['sabahTime', 'Sabah'],
+                          ['ogleTime', 'Öğle'],
+                          ['ikindiTime', 'İkindi'],
+                          ['aksamTime', 'Akşam'],
+                        ] as const
+                      ).map(([field, label]) => (
+                        <label key={field} className="space-y-1">
+                          <span className="text-[11px] text-slate-500 block">{label}</span>
+                          <input
+                            type="time"
+                            value={settings[field]}
+                            onChange={(e) => patch({ [field]: e.target.value })}
+                            className="w-full font-mono-num px-2 py-1 border border-slate-200 rounded-md text-slate-800"
+                          />
+                        </label>
+                      ))}
+                    </div>
+                  )}
+                </div>
 
-              {/* Water */}
-              <div className="p-4 flex flex-wrap items-center justify-between gap-3 bg-white">
-                <label className="flex items-center gap-2.5 cursor-pointer flex-1 min-w-[200px]">
-                  <input
-                    type="checkbox"
-                    checked={settings.waterEnabled}
-                    onChange={(e) => patch({ waterEnabled: e.target.checked })}
-                    className="w-4 h-4 accent-teal-700"
-                  />
-                  <div>
-                    <span className="font-semibold text-slate-900 block">
-                      Su İçme Hatırlatması
-                    </span>
-                    <span className="text-slate-500">
-                      Gün ortasında 1,5 L altındaysanız su içmenizi hatırlatır
-                    </span>
+                {(
+                  [
+                    {
+                      enabledKey: 'shoppingEnabled',
+                      timeKey: 'shoppingTime',
+                      title: 'Alışverişi Unutma (Çarşamba · Cumartesi)',
+                      desc: 'Önümüzdeki 3 günün market listesini fiyat karşılaştırmasıyla kontrol eder',
+                      isNew: false,
+                    },
+                    {
+                      enabledKey: 'waterEnabled',
+                      timeKey: 'waterTime',
+                      title: 'Öğleden Sonra Su Hatırlatması (Her Gün)',
+                      desc: 'Gün ortasında 1,5 L altındaysanız su hedefinizi (2,5 L) hatırlatır',
+                      isNew: false,
+                    },
+                    {
+                      enabledKey: 'workoutEnabled',
+                      timeKey: 'workoutTime',
+                      title: 'Antrenmana Hazırlan (Pzt · Çar · Cum)',
+                      desc: 'Antrenman A, B ve C günlerinde başlangıç öncesinde uyarır',
+                      isNew: false,
+                    },
+                    {
+                      enabledKey: 'walkingEnabled',
+                      timeKey: 'walkingTime',
+                      title: 'Bugün Yürümedin / Adım Hedefi (Her Gün)',
+                      desc: 'Günlük adım hedefine ulaşılmadıysa kalan adımı hatırlatır',
+                      isNew: false,
+                    },
+                    {
+                      enabledKey: 'postWorkoutProteinEnabled',
+                      timeKey: 'postWorkoutProteinTime',
+                      title: 'Antrenman Sonrası Protein (Pzt · Çar · Cum)',
+                      desc: 'Kas kütlesini korumak için 2 saatlik protein penceresini hatırlatır',
+                      isNew: true,
+                    },
+                    {
+                      enabledKey: 'mealPrepEnabled',
+                      timeKey: 'mealPrepTime',
+                      title: 'Yarınki Menü Ön Hazırlığı (Her Gün)',
+                      desc: 'Baklagil ıslatma, chia veya bulgur/kinoa hazırlığını akşamdan hatırlatır',
+                      isNew: true,
+                    },
+                    {
+                      enabledKey: 'kitchenCloseEnabled',
+                      timeKey: 'kitchenCloseTime',
+                      title: 'Gece Mutfak Kapanışı (Her Gün)',
+                      desc: 'Gece atıştırmasını önler; şekersiz bitki çayı ve su serbesttir',
+                      isNew: true,
+                    },
+                    {
+                      enabledKey: 'sleepEnabled',
+                      timeKey: 'sleepTime',
+                      title: 'Uyku & Kas Toparlanması (Her Gün)',
+                      desc: '7–8 saat kaliteli uyku için ekran kapatma ve yatış vaktini hatırlatır',
+                      isNew: true,
+                    },
+                  ] as const
+                ).map((item) => (
+                  <div
+                    key={item.enabledKey}
+                    className="p-3.5 flex flex-wrap items-center justify-between gap-3 bg-white"
+                  >
+                    <label className="flex items-center gap-2.5 cursor-pointer flex-1 min-w-[210px]">
+                      <input
+                        type="checkbox"
+                        checked={settings[item.enabledKey]}
+                        onChange={(e) => patch({ [item.enabledKey]: e.target.checked })}
+                        className="w-4 h-4 accent-teal-700 shrink-0"
+                      />
+                      <div>
+                        <span className="font-semibold text-slate-900 flex items-center gap-2">
+                          {item.title}
+                          {item.isNew && (
+                            <span className="text-[10px] font-medium text-teal-700">
+                              Önerilen
+                            </span>
+                          )}
+                        </span>
+                        <span className="text-slate-500 block">{item.desc}</span>
+                      </div>
+                    </label>
+                    <input
+                      type="time"
+                      value={settings[item.timeKey]}
+                      disabled={!settings[item.enabledKey]}
+                      onChange={(e) => patch({ [item.timeKey]: e.target.value })}
+                      className="font-mono-num px-2 py-1 border border-slate-200 rounded-md text-slate-800 disabled:opacity-40"
+                    />
                   </div>
-                </label>
-                <input
-                  type="time"
-                  value={settings.waterTime}
-                  disabled={!settings.waterEnabled}
-                  onChange={(e) => patch({ waterTime: e.target.value })}
-                  className="font-mono-num px-2 py-1 border border-slate-200 rounded-md text-slate-800 disabled:opacity-40"
-                />
+                ))}
               </div>
             </div>
           </section>
