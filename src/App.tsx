@@ -83,20 +83,38 @@ export default function App() {
     );
   }, [dailyLogs, todayKey, profile.selectedDay, profile.activePlan]);
 
-  // Hydrate Supabase session & subscribe to auth state changes
+  // Subscribe to Supabase auth session without running async DB queries inside the auth callback
   useEffect(() => {
     if (!supabase) return;
 
     let active = true;
 
-    async function hydrateUser(nextUser: User | null) {
-      if (!active) return;
-      setUser(nextUser);
-      if (!nextUser) return;
+    void supabase.auth.getSession().then(({ data }) => {
+      if (active) setUser(data.session?.user ?? null);
+    });
 
-      setSyncingCloud(true);
-      try {
-        const cloud = await loadCloudUserData(nextUser.id, profileRef.current);
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (active) setUser(session?.user ?? null);
+    });
+
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
+  }, []);
+
+  // Hydrate cloud data once per signed-in user after the session token is active
+  const activeUserId = user?.id ?? null;
+  useEffect(() => {
+    if (!supabase || !activeUserId) return;
+
+    let active = true;
+    setSyncingCloud(true);
+
+    void loadCloudUserData(activeUserId, profileRef.current)
+      .then((cloud) => {
         if (!active) return;
         setProfile(cloud.profile);
         saveLocalProfile(cloud.profile);
@@ -112,33 +130,23 @@ export default function App() {
           saveLocalPantry(merged);
           return merged;
         });
-      } catch (err) {
+      })
+      .catch((err: unknown) => {
         console.warn('Supabase cloud hydrate warning:', err);
         if (active) {
-          setNotice(
-            'Supabase tabloları okunamadı; supabase/schema.sql dosyasını çalıştırdığınızdan emin olun. Yerel kayıt modu aktif.',
-          );
+          const detail =
+            err instanceof Error && err.message ? err.message : 'Bilinmeyen bağlantı hatası';
+          setNotice(`Supabase eşitleme hatası: ${detail}. Yerel kayıt modu aktif.`);
         }
-      } finally {
+      })
+      .finally(() => {
         if (active) setSyncingCloud(false);
-      }
-    }
-
-    void supabase.auth.getSession().then(({ data }) => {
-      void hydrateUser(data.session?.user ?? null);
-    });
-
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
-      void hydrateUser(session?.user ?? null);
-    });
+      });
 
     return () => {
       active = false;
-      subscription.unsubscribe();
     };
-  }, []);
+  }, [activeUserId]);
 
   // Persist profile changes (local immediately, cloud debounced >= 1s)
   const updateProfile = useCallback(

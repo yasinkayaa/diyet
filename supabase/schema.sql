@@ -170,3 +170,8 @@ drop policy if exists "pantry_checks_delete_own" on public.pantry_checks;
 create policy "pantry_checks_delete_own"
   on public.pantry_checks for delete
   using (auth.uid() = user_id);
+
+-- 6. Oturum açan kullanıcılar için tablo yetkileri ve PostgREST şema yenileme
+grant usage on schema public to authenticated;
+grant select, insert, update, delete on table public.user_profiles, public.daily_logs, public.pantry_checks to authenticated;
+notify pgrst, 'reload schema';
