@@ -15,7 +15,7 @@ import { MarketListView } from './components/MarketListView';
 import { MealPlanView } from './components/MealPlanView';
 import { WalkingTrackerView } from './components/WalkingTrackerView';
 import { WorkoutPlanView } from './components/WorkoutPlanView';
-import { supabase } from './lib/supabase';
+import { isSupabaseConfigured, supabase } from './lib/supabase';
 import {
   createEmptyDailyLog,
   getTodayDateKey,
@@ -499,7 +499,7 @@ export default function App() {
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
                 <LogIn className="w-3.5 h-3.5" />
-                Bulut Eşitle
+                {isSupabaseConfigured ? 'Giriş Yap' : 'Bulut Eşitle'}
               </button>
             )}
           </div>
