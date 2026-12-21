@@ -125,15 +125,39 @@ function cleanEnv(val: string | undefined): string {
   return (val || '').trim().replace(/^["']|["']$/g, '').trim();
 }
 
-export function getSupabaseAdmin(): SupabaseClient | null {
-  const url = cleanEnv(
+export function getSupabaseUrl(): string {
+  return cleanEnv(
     process.env.SUPABASE_URL ||
       process.env.VITE_SUPABASE_URL ||
       process.env.NEXT_PUBLIC_SUPABASE_URL,
   );
-  const serviceKey = cleanEnv(process.env.SUPABASE_SERVICE_ROLE_KEY);
+}
+
+export function getSupabaseAdmin(): SupabaseClient | null {
+  const url = getSupabaseUrl();
+  const serviceKey = cleanEnv(
+    process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY,
+  );
   if (!url || !serviceKey) return null;
   return createClient(url, serviceKey, {
+    auth: { autoRefreshToken: false, persistSession: false },
+  });
+}
+
+export function getSupabasePublicClient(): SupabaseClient | null {
+  const url = getSupabaseUrl();
+  const anonKey = cleanEnv(
+    process.env.VITE_SUPABASE_ANON_KEY ||
+      process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+      process.env.VITE_SUPABASE_PUBLISHABLE_DEFAULT_KEY ||
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+      process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+      process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY ||
+      process.env.SUPABASE_ANON_KEY ||
+      process.env.SUPABASE_PUBLISHABLE_KEY,
+  );
+  if (!url || !anonKey) return null;
+  return createClient(url, anonKey, {
     auth: { autoRefreshToken: false, persistSession: false },
   });
 }

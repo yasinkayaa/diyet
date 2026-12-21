@@ -182,31 +182,66 @@ export async function unsubscribeFromBackgroundPush(
   }
 }
 
+async function getFreshAccessToken(forceRefresh = false): Promise<string | null> {
+  if (!supabase) return null;
+  if (forceRefresh) {
+    const { data: refreshed } = await supabase.auth.refreshSession();
+    return refreshed.session?.access_token ?? null;
+  }
+
+  const { data } = await supabase.auth.getSession();
+  const current = data.session;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const needsRefresh =
+    !current?.access_token || !current.expires_at || current.expires_at - nowSec < 120;
+
+  if (needsRefresh) {
+    const { data: refreshed } = await supabase.auth.refreshSession();
+    return refreshed.session?.access_token ?? current?.access_token ?? null;
+  }
+  return current.access_token;
+}
+
 export async function sendServerTestPush(): Promise<
   { ok: true; delivered: number } | { ok: false; error: string }
 > {
   if (!supabase) {
     return { ok: false, error: 'Supabase oturumu bulunamadı.' };
   }
-  const { data } = await supabase.auth.getSession();
-  const accessToken = data.session?.access_token;
+
+  let accessToken = await getFreshAccessToken(false);
   if (!accessToken) {
     return { ok: false, error: 'Önce hesabınızla giriş yapın.' };
   }
 
   try {
-    const res = await fetch('/api/test-push', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
-      },
-    });
-    const body = (await res.json().catch(() => ({}))) as {
-      ok?: boolean;
-      delivered?: number;
-      error?: string;
+    const callTestEndpoint = async (token: string) => {
+      const res = await fetch('/api/test-push', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+      });
+      const body = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        delivered?: number;
+        error?: string;
+      };
+      return { res, body };
     };
+
+    let { res, body } = await callTestEndpoint(accessToken);
+
+    // If token was stale/revoked on the server, refresh session once and retry
+    if (res.status === 401) {
+      const refreshedToken = await getFreshAccessToken(true);
+      if (refreshedToken && refreshedToken !== accessToken) {
+        accessToken = refreshedToken;
+        ({ res, body } = await callTestEndpoint(accessToken));
+      }
+    }
+
     if (!res.ok || !body.ok) {
       return {
         ok: false,

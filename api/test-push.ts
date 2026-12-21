@@ -1,6 +1,7 @@
 import {
   configureWebPush,
   getSupabaseAdmin,
+  getSupabasePublicClient,
   isAllowedPushEndpoint,
   webpush,
 } from './_pushUtils.js';
@@ -22,6 +23,16 @@ interface SubscriptionRow {
   auth: string;
 }
 
+function isInvalidApiKeyMessage(msg: string): boolean {
+  const lower = msg.toLowerCase();
+  return (
+    lower.includes('invalid api key') ||
+    lower.includes('no api key') ||
+    lower.includes('apikey') ||
+    lower.includes('service_role')
+  );
+}
+
 export default async function handler(req: ApiRequest, res: ApiResponse) {
   try {
     if (req.method !== 'POST') {
@@ -41,27 +52,65 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       });
     }
 
-    const authHeaderRaw = req.headers.authorization;
+    const authHeaderRaw = req.headers.authorization ?? req.headers.Authorization;
     const authHeader = Array.isArray(authHeaderRaw) ? authHeaderRaw[0] ?? '' : authHeaderRaw ?? '';
-    const accessToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const accessToken = /^Bearer\s+/i.test(authHeader)
+      ? authHeader.replace(/^Bearer\s+/i, '').trim()
+      : '';
 
     if (!accessToken) {
-      return res.status(401).json({ error: 'Oturum doğrulaması gerekli.' });
+      return res.status(401).json({ error: 'Oturum doğrulaması gerekli. Lütfen giriş yapın.' });
     }
 
-    const { data: userData, error: authErr } = await supabaseAdmin.auth.getUser(accessToken);
-    if (authErr || !userData?.user) {
-      return res.status(401).json({ error: 'Geçersiz oturum. Lütfen tekrar giriş yapın.' });
+    let verifiedUserId: string | null = null;
+    let authFailureReason = '';
+
+    const { data: adminAuthData, error: adminAuthErr } =
+      await supabaseAdmin.auth.getUser(accessToken);
+
+    if (!adminAuthErr && adminAuthData?.user) {
+      verifiedUserId = adminAuthData.user.id;
+    } else {
+      authFailureReason = adminAuthErr?.message || '';
+      const supabasePublic = getSupabasePublicClient();
+      if (supabasePublic) {
+        const { data: publicAuthData, error: publicAuthErr } =
+          await supabasePublic.auth.getUser(accessToken);
+        if (!publicAuthErr && publicAuthData?.user) {
+          verifiedUserId = publicAuthData.user.id;
+        } else if (!authFailureReason && publicAuthErr?.message) {
+          authFailureReason = publicAuthErr.message;
+        }
+      }
+    }
+
+    if (!verifiedUserId) {
+      if (isInvalidApiKeyMessage(authFailureReason)) {
+        return res.status(503).json({
+          error:
+            "Vercel'deki SUPABASE_SERVICE_ROLE_KEY geçersiz görünüyor. Supabase → Project Settings → API Keys bölümünden 'service_role' (veya Secret key) anahtarını kopyalayıp Vercel'de güncelleyin ve yeniden yayınlayın.",
+        });
+      }
+      const shortReason = authFailureReason ? ` (${authFailureReason.slice(0, 120)})` : '';
+      return res.status(401).json({
+        error: `Geçersiz veya süresi dolmuş oturum${shortReason}. Sağ üstten çıkış yapıp tekrar giriş yapın.`,
+      });
     }
 
     const { data: subs, error: subErr } = await supabaseAdmin
       .from('push_subscriptions')
       .select('id, endpoint, p256dh, auth')
-      .eq('user_id', userData.user.id)
+      .eq('user_id', verifiedUserId)
       .eq('enabled', true)
       .limit(10);
 
     if (subErr) {
+      if (isInvalidApiKeyMessage(subErr.message || '')) {
+        return res.status(503).json({
+          error:
+            "Vercel'deki SUPABASE_SERVICE_ROLE_KEY veritabanına erişemedi. Supabase → Project Settings → API Keys bölümünden 'service_role' (Secret) anahtarını kontrol edip Vercel'de güncelleyin.",
+        });
+      }
       return res.status(500).json({ error: `Abonelik bilgisi okunamadı: ${subErr.message}` });
     }
 
