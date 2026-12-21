@@ -123,7 +123,11 @@ export function MobileAppAndRemindersModal({
     try {
       const res = await sendServerTestPush();
       if (res.ok) {
-        setPushFeedback('Sunucudan gerçek push bildirimi gönderildi! Birkaç saniye içinde cihazınıza ulaşacaktır.');
+        setPushFeedback(
+          res.warning
+            ? `Sunucudan gerçek push bildirimi gönderildi! Ancak arka plan cron için uyarı: ${res.warning}`
+            : 'Sunucudan gerçek push bildirimi gönderildi! Birkaç saniye içinde cihazınıza ulaşacaktır.',
+        );
       } else {
         setPushFeedback(res.error);
       }

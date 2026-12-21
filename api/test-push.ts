@@ -1,7 +1,9 @@
 import {
   configureWebPush,
+  describeServiceKeyFormat,
   getSupabaseAdmin,
   getSupabasePublicClient,
+  getSupabaseUserClient,
   isAllowedPushEndpoint,
   webpush,
 } from './_pushUtils.js';
@@ -23,16 +25,6 @@ interface SubscriptionRow {
   auth: string;
 }
 
-function isInvalidApiKeyMessage(msg: string): boolean {
-  const lower = msg.toLowerCase();
-  return (
-    lower.includes('invalid api key') ||
-    lower.includes('no api key') ||
-    lower.includes('apikey') ||
-    lower.includes('service_role')
-  );
-}
-
 export default async function handler(req: ApiRequest, res: ApiResponse) {
   try {
     if (req.method !== 'POST') {
@@ -45,10 +37,11 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     }
 
     const supabaseAdmin = getSupabaseAdmin();
-    if (!supabaseAdmin) {
+    const supabasePublic = getSupabasePublicClient();
+    if (!supabaseAdmin && !supabasePublic) {
       return res.status(503).json({
         error:
-          'Sunucuda SUPABASE_URL veya SUPABASE_SERVICE_ROLE_KEY eksik. Vercel Environment Variables bölümünü kontrol edin.',
+          'Sunucuda SUPABASE_URL ve Supabase API anahtarları eksik. Vercel Environment Variables bölümünü kontrol edin.',
       });
     }
 
@@ -65,56 +58,82 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     let verifiedUserId: string | null = null;
     let authFailureReason = '';
 
-    const { data: adminAuthData, error: adminAuthErr } =
-      await supabaseAdmin.auth.getUser(accessToken);
+    // Verify user JWT with public client first (matches the key used by the browser), then fallback to admin
+    if (supabasePublic) {
+      const { data: publicAuthData, error: publicAuthErr } =
+        await supabasePublic.auth.getUser(accessToken);
+      if (!publicAuthErr && publicAuthData?.user) {
+        verifiedUserId = publicAuthData.user.id;
+      } else if (publicAuthErr?.message) {
+        authFailureReason = publicAuthErr.message;
+      }
+    }
 
-    if (!adminAuthErr && adminAuthData?.user) {
-      verifiedUserId = adminAuthData.user.id;
-    } else {
-      authFailureReason = adminAuthErr?.message || '';
-      const supabasePublic = getSupabasePublicClient();
-      if (supabasePublic) {
-        const { data: publicAuthData, error: publicAuthErr } =
-          await supabasePublic.auth.getUser(accessToken);
-        if (!publicAuthErr && publicAuthData?.user) {
-          verifiedUserId = publicAuthData.user.id;
-        } else if (!authFailureReason && publicAuthErr?.message) {
-          authFailureReason = publicAuthErr.message;
-        }
+    if (!verifiedUserId && supabaseAdmin) {
+      const { data: adminAuthData, error: adminAuthErr } =
+        await supabaseAdmin.auth.getUser(accessToken);
+      if (!adminAuthErr && adminAuthData?.user) {
+        verifiedUserId = adminAuthData.user.id;
+      } else if (!authFailureReason && adminAuthErr?.message) {
+        authFailureReason = adminAuthErr.message;
       }
     }
 
     if (!verifiedUserId) {
-      if (isInvalidApiKeyMessage(authFailureReason)) {
-        return res.status(503).json({
-          error:
-            "Vercel'deki SUPABASE_SERVICE_ROLE_KEY geçersiz görünüyor. Supabase → Project Settings → API Keys bölümünden 'service_role' (veya Secret key) anahtarını kopyalayıp Vercel'de güncelleyin ve yeniden yayınlayın.",
-        });
-      }
-      const shortReason = authFailureReason ? ` (${authFailureReason.slice(0, 120)})` : '';
+      const shortReason = authFailureReason ? ` (${authFailureReason.slice(0, 140)})` : '';
       return res.status(401).json({
         error: `Geçersiz veya süresi dolmuş oturum${shortReason}. Sağ üstten çıkış yapıp tekrar giriş yapın.`,
       });
     }
 
-    const { data: subs, error: subErr } = await supabaseAdmin
-      .from('push_subscriptions')
-      .select('id, endpoint, p256dh, auth')
-      .eq('user_id', verifiedUserId)
-      .eq('enabled', true)
-      .limit(10);
+    // Try admin client first so we also validate background-cron readiness; fall back to user RLS client
+    let dbClient = supabaseAdmin;
+    let rows: SubscriptionRow[] = [];
+    let adminWarning: string | undefined;
 
-    if (subErr) {
-      if (isInvalidApiKeyMessage(subErr.message || '')) {
-        return res.status(503).json({
-          error:
-            "Vercel'deki SUPABASE_SERVICE_ROLE_KEY veritabanına erişemedi. Supabase → Project Settings → API Keys bölümünden 'service_role' (Secret) anahtarını kontrol edip Vercel'de güncelleyin.",
-        });
+    if (supabaseAdmin) {
+      const { data: adminSubs, error: adminSubErr } = await supabaseAdmin
+        .from('push_subscriptions')
+        .select('id, endpoint, p256dh, auth')
+        .eq('user_id', verifiedUserId)
+        .eq('enabled', true)
+        .limit(10);
+
+      if (!adminSubErr) {
+        rows = (adminSubs ?? []) as SubscriptionRow[];
+      } else {
+        const keyFormat = describeServiceKeyFormat();
+        adminWarning = `SUPABASE_SERVICE_ROLE_KEY uyarısı (${keyFormat} · Supabase yanıtı: ${adminSubErr.message}). Test bildirimi kullanıcı oturumuyla gönderildi ancak zamanlanmış arka plan hatırlatmaları için bu anahtarı düzeltmeniz gerekir.`;
+        dbClient = null;
       }
-      return res.status(500).json({ error: `Abonelik bilgisi okunamadı: ${subErr.message}` });
+    } else {
+      adminWarning =
+        'Vercel ortam değişkenlerinde SUPABASE_SERVICE_ROLE_KEY tanımlı değil; zamanlanmış arka plan hatırlatmaları için eklemeniz gerekir.';
     }
 
-    const rows = (subs ?? []) as SubscriptionRow[];
+    if (!dbClient) {
+      const userClient = getSupabaseUserClient(accessToken);
+      if (!userClient) {
+        return res.status(503).json({
+          error: adminWarning || 'Supabase veritabanı bağlantısı kurulamadı.',
+        });
+      }
+      dbClient = userClient;
+      const { data: userSubs, error: userSubErr } = await userClient
+        .from('push_subscriptions')
+        .select('id, endpoint, p256dh, auth')
+        .eq('user_id', verifiedUserId)
+        .eq('enabled', true)
+        .limit(10);
+
+      if (userSubErr) {
+        return res.status(500).json({
+          error: `Abonelik bilgisi okunamadı (${userSubErr.message}).${adminWarning ? ` ${adminWarning}` : ''}`,
+        });
+      }
+      rows = (userSubs ?? []) as SubscriptionRow[];
+    }
+
     if (rows.length === 0) {
       return res.status(404).json({
         error:
@@ -152,7 +171,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
             ? `Push servisi HTTP ${pushErr.statusCode}`
             : pushErr.message || 'Bilinmeyen gönderim hatası';
         if (pushErr.statusCode === 404 || pushErr.statusCode === 410) {
-          await supabaseAdmin.from('push_subscriptions').delete().eq('id', sub.id);
+          await dbClient.from('push_subscriptions').delete().eq('id', sub.id);
         }
       }
     }
@@ -163,7 +182,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       });
     }
 
-    return res.status(200).json({ ok: true, delivered });
+    return res.status(200).json({ ok: true, delivered, warning: adminWarning });
   } catch (err: unknown) {
     const detail = err instanceof Error ? err.message : 'Bilinmeyen sunucu hatası';
     return res.status(500).json({ error: `Sunucu hatası: ${detail}` });

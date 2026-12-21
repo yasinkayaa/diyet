@@ -122,7 +122,11 @@ export function safeEqualSecret(provided: string, expected: string): boolean {
 }
 
 function cleanEnv(val: string | undefined): string {
-  return (val || '').trim().replace(/^["']|["']$/g, '').trim();
+  return (val || '')
+    .replace(/[\r\n]+/g, '')
+    .trim()
+    .replace(/^["']|["']$/g, '')
+    .trim();
 }
 
 export function getSupabaseUrl(): string {
@@ -130,23 +134,17 @@ export function getSupabaseUrl(): string {
     process.env.SUPABASE_URL ||
       process.env.VITE_SUPABASE_URL ||
       process.env.NEXT_PUBLIC_SUPABASE_URL,
-  );
+  ).replace(/\/+$/, '');
 }
 
-export function getSupabaseAdmin(): SupabaseClient | null {
-  const url = getSupabaseUrl();
-  const serviceKey = cleanEnv(
+function getRawServiceKey(): string {
+  return cleanEnv(
     process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY,
-  );
-  if (!url || !serviceKey) return null;
-  return createClient(url, serviceKey, {
-    auth: { autoRefreshToken: false, persistSession: false },
-  });
+  ).replace(/^Bearer\s+/i, '').trim();
 }
 
-export function getSupabasePublicClient(): SupabaseClient | null {
-  const url = getSupabaseUrl();
-  const anonKey = cleanEnv(
+function getRawPublicKey(): string {
+  return cleanEnv(
     process.env.VITE_SUPABASE_ANON_KEY ||
       process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
       process.env.VITE_SUPABASE_PUBLISHABLE_DEFAULT_KEY ||
@@ -156,9 +154,78 @@ export function getSupabasePublicClient(): SupabaseClient | null {
       process.env.SUPABASE_ANON_KEY ||
       process.env.SUPABASE_PUBLISHABLE_KEY,
   );
+}
+
+/**
+ * Classifies SUPABASE_SERVICE_ROLE_KEY without ever exposing any characters of the key.
+ */
+export function describeServiceKeyFormat(): string {
+  const key = getRawServiceKey();
+  if (!key) return 'tanımlı değil';
+  if (key.includes('=') && !key.endsWith('=')) {
+    return 'hatalı kopyalama (değer içinde "=" veya değişken adı var)';
+  }
+  if (key.startsWith('sb_publishable_')) {
+    return 'yanlış anahtar tipi (sb_publishable_ genel anahtarı girilmiş; sb_secret_ gerekli)';
+  }
+  if (key.startsWith('sb_secret_')) {
+    return 'sb_secret formatı';
+  }
+  if (key.startsWith('eyJ')) {
+    try {
+      const parts = key.split('.');
+      if (parts.length === 3) {
+        const payload = JSON.parse(
+          Buffer.from(parts[1], 'base64url').toString('utf8'),
+        ) as { role?: string; ref?: string };
+        const url = getSupabaseUrl();
+        const urlHostMatch = url.match(/^https:\/\/([a-z0-9-]+)\.supabase\.co/i);
+        const urlRef = urlHostMatch?.[1];
+        if (payload.role && payload.role !== 'service_role') {
+          return `yanlış JWT rolü ("${payload.role}" girilmiş; "service_role" gerekli)`;
+        }
+        if (urlRef && payload.ref && payload.ref !== urlRef) {
+          return 'farklı Supabase projesine ait service_role anahtarı';
+        }
+        return 'eski (legacy) service_role JWT formatı';
+      }
+    } catch {
+      return 'bozuk/eksik kopyalanmış JWT';
+    }
+    return 'bozuk/eksik kopyalanmış JWT';
+  }
+  return 'tanınmayan anahtar formatı (sb_secret_ veya service_role JWT değil)';
+}
+
+export function getSupabaseAdmin(): SupabaseClient | null {
+  const url = getSupabaseUrl();
+  const serviceKey = getRawServiceKey();
+  if (!url || !serviceKey) return null;
+  return createClient(url, serviceKey, {
+    auth: { autoRefreshToken: false, persistSession: false },
+  });
+}
+
+export function getSupabasePublicClient(): SupabaseClient | null {
+  const url = getSupabaseUrl();
+  const anonKey = getRawPublicKey();
   if (!url || !anonKey) return null;
   return createClient(url, anonKey, {
     auth: { autoRefreshToken: false, persistSession: false },
+  });
+}
+
+export function getSupabaseUserClient(accessToken: string): SupabaseClient | null {
+  const url = getSupabaseUrl();
+  const anonKey = getRawPublicKey();
+  if (!url || !anonKey || !accessToken) return null;
+  return createClient(url, anonKey, {
+    auth: { autoRefreshToken: false, persistSession: false },
+    global: {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    },
   });
 }
 

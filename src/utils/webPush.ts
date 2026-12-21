@@ -203,7 +203,7 @@ async function getFreshAccessToken(forceRefresh = false): Promise<string | null>
 }
 
 export async function sendServerTestPush(): Promise<
-  { ok: true; delivered: number } | { ok: false; error: string }
+  { ok: true; delivered: number; warning?: string } | { ok: false; error: string }
 > {
   if (!supabase) {
     return { ok: false, error: 'Supabase oturumu bulunamadı.' };
@@ -226,6 +226,7 @@ export async function sendServerTestPush(): Promise<
       const body = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
         delivered?: number;
+        warning?: string;
         error?: string;
       };
       return { res, body };
@@ -250,7 +251,7 @@ export async function sendServerTestPush(): Promise<
           `Sunucu test bildirimi gönderilemedi (HTTP ${res.status}). Vercel ortam değişkenlerini kontrol edip yeniden yayınlayın.`,
       };
     }
-    return { ok: true, delivered: body.delivered ?? 1 };
+    return { ok: true, delivered: body.delivered ?? 1, warning: body.warning };
   } catch {
     return {
       ok: false,
