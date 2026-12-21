@@ -19,10 +19,16 @@ import {
 } from '../data/workouts';
 import type { DailyLog, ExerciseItem, WorkoutCode } from '../types';
 import { ExerciseAnimation } from './ExerciseAnimation';
+import { formatFullDateTr, formatShortDayMonth } from './AgendaDrawer';
 
 interface WorkoutPlanViewProps {
-  todayLog: DailyLog;
+  selectedDay: number;
+  todayKey: string;
+  activeDateKey: string;
+  activeDayLog: DailyLog;
+  todayPlanDay: number | null;
   initialSessionCode?: 'A' | 'B' | 'C' | null;
+  onJumpToToday: () => void;
   onToggleWorkoutComplete: (code: WorkoutCode) => void;
 }
 
@@ -55,14 +61,23 @@ function playRestCompleteTone() {
 }
 
 export function WorkoutPlanView({
-  todayLog,
+  selectedDay,
+  todayKey,
+  activeDateKey,
+  activeDayLog,
+  todayPlanDay,
   initialSessionCode,
+  onJumpToToday,
   onToggleWorkoutComplete,
 }: WorkoutPlanViewProps) {
   const [selectedCode, setSelectedCode] = useState<'A' | 'B' | 'C'>(
     () => initialSessionCode ?? getDefaultSessionForToday(),
   );
-  const [checkedExercises, setCheckedExercises] = useState<Record<string, boolean>>({});
+  const [checkedByDate, setCheckedByDate] = useState<Record<string, Record<string, boolean>>>({});
+  const checkedExercises = checkedByDate[activeDateKey] ?? {};
+  const isViewingToday = activeDateKey === todayKey;
+  const activeDateShort = formatShortDayMonth(activeDateKey);
+  const activeDateLong = formatFullDateTr(activeDateKey);
   const [allPaused, setAllPaused] = useState(false);
   const [pausedMap, setPausedMap] = useState<Record<string, boolean>>({});
   const [spotlightExercise, setSpotlightExercise] = useState<{
@@ -106,11 +121,17 @@ export function WorkoutPlanView({
     (_, idx) => checkedExercises[`${session.code}_${idx}`],
   ).length;
 
-  const isCompletedToday =
-    todayLog.workoutCompleted && todayLog.workoutCode === session.code;
+  const isCompletedForDay =
+    activeDayLog.workoutCompleted && activeDayLog.workoutCode === session.code;
 
   function toggleExercise(key: string) {
-    setCheckedExercises((prev) => ({ ...prev, [key]: !prev[key] }));
+    setCheckedByDate((prev) => ({
+      ...prev,
+      [activeDateKey]: {
+        ...(prev[activeDateKey] ?? {}),
+        [key]: !prev[activeDateKey]?.[key],
+      },
+    }));
   }
 
   function toggleCardPause(key: string) {
@@ -150,20 +171,40 @@ export function WorkoutPlanView({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => onToggleWorkoutComplete(session.code)}
-          className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
-            isCompletedToday
-              ? 'bg-emerald-700 border-emerald-700 text-white hover:bg-emerald-800'
-              : 'bg-teal-700 border-teal-700 text-white hover:bg-teal-800'
-          }`}
-        >
-          <Check className="w-3.5 h-3.5" />
-          {isCompletedToday
-            ? `Antrenman ${session.code} Bugün Tamamlandı`
-            : `Antrenman ${session.code}'yı Bugün Tamamla (+${session.estimatedKcal} kcal)`}
-        </button>
+        <div className="flex flex-col items-start lg:items-end gap-2 shrink-0">
+          <div className="flex items-center gap-2 text-xs text-slate-500">
+            <span>
+              Kayıt:{' '}
+              <strong className="text-slate-900">
+                {selectedDay}. Gün · {activeDateLong}
+                {isViewingToday ? ' (Bugün)' : ''}
+              </strong>
+            </span>
+            {!isViewingToday && todayPlanDay && (
+              <button
+                type="button"
+                onClick={onJumpToToday}
+                className="font-medium text-teal-700 hover:underline"
+              >
+                Bugüne Dön
+              </button>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => onToggleWorkoutComplete(session.code)}
+            className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+              isCompletedForDay
+                ? 'bg-emerald-700 border-emerald-700 text-white hover:bg-emerald-800'
+                : 'bg-teal-700 border-teal-700 text-white hover:bg-teal-800'
+            }`}
+          >
+            <Check className="w-3.5 h-3.5" />
+            {isCompletedForDay
+              ? `Antrenman ${session.code} (${selectedDay}. Gün · ${activeDateShort}) Tamamlandı`
+              : `Antrenman ${session.code}'yı ${selectedDay}. Gün İçin Tamamla (+${session.estimatedKcal} kcal)`}
+          </button>
+        </div>
       </div>
 
       {/* Session Tabs + Rest Timer Toolbar */}

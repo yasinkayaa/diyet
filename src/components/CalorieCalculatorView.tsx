@@ -5,10 +5,15 @@ import { WORKOUT_SESSIONS } from '../data/workouts';
 import type { ActivityLevel, DailyLog, PlanId, UserProfile } from '../types';
 import { estimateWalkingMetrics } from '../utils/healthSync';
 import { SmartExtraFoodForm } from './SmartExtraFoodForm';
+import { formatFullDateTr } from './AgendaDrawer';
 
 interface CalorieCalculatorViewProps {
   profile: UserProfile;
-  todayLog: DailyLog;
+  todayKey: string;
+  activeDateKey: string;
+  activeDayLog: DailyLog;
+  todayPlanDay: number | null;
+  onJumpToToday: () => void;
   onUpdateProfile: (patch: Partial<UserProfile>) => void;
   onAddExtraFood: (name: string, kcal: number) => void;
   onRemoveExtraFood: (itemId: string) => void;
@@ -29,14 +34,20 @@ const ACTIVITY_FACTORS: Record<ActivityLevel, { label: string; factor: number; d
 
 export function CalorieCalculatorView({
   profile,
-  todayLog,
+  todayKey,
+  activeDateKey,
+  activeDayLog,
+  todayPlanDay,
+  onJumpToToday,
   onUpdateProfile,
   onAddExtraFood,
   onRemoveExtraFood,
   onClearExtraFoods,
   onSelectPlan,
 }: CalorieCalculatorViewProps) {
-  const extraItems = todayLog.extraItems ?? [];
+  const extraItems = activeDayLog.extraItems ?? [];
+  const isViewingToday = activeDateKey === todayKey;
+  const activeDateLabel = formatFullDateTr(activeDateKey);
 
   // Mifflin-St Jeor Equation
   const calc = useMemo(() => {
@@ -73,25 +84,27 @@ export function CalorieCalculatorView({
     };
   }, [profile]);
 
-  // Live daily energy balance combining Plan Meals + Extras - Walking - Workout
+  // Live daily energy balance combining Plan Meals + Extras - Walking - Workout for the selected day
   const dailyBalance = useMemo(() => {
-    const planDays = MEAL_PLANS[todayLog.planId].days;
-    const activeDay = planDays.find((d) => d.day === todayLog.planDay) ?? planDays[0];
+    const planDays = MEAL_PLANS[profile.activePlan].days;
+    const activeDay = planDays.find((d) => d.day === profile.selectedDay) ?? planDays[0];
+    const completedForPlan =
+      activeDayLog.planId === profile.activePlan ? activeDayLog.completedMeals : [];
     const mealKcal = activeDay.meals
-      .filter((m) => todayLog.completedMeals.includes(m.slot))
+      .filter((m) => completedForPlan.includes(m.slot))
       .reduce((sum, m) => sum + m.kcal, 0);
 
     const walkMetrics = estimateWalkingMetrics(
-      todayLog.steps,
+      activeDayLog.steps,
       profile.weightKg,
       profile.heightCm,
     );
-    const workoutSession = WORKOUT_SESSIONS.find((w) => w.code === todayLog.workoutCode);
-    const workoutKcal = todayLog.workoutCompleted
+    const workoutSession = WORKOUT_SESSIONS.find((w) => w.code === activeDayLog.workoutCode);
+    const workoutKcal = activeDayLog.workoutCompleted
       ? workoutSession?.estimatedKcal ?? 240
       : 0;
 
-    const totalIntake = mealKcal + todayLog.extraCalories;
+    const totalIntake = mealKcal + activeDayLog.extraCalories;
     const totalActivityBurn = walkMetrics.caloriesBurned + workoutKcal;
     const remainingBudget = calc.targetKcal - totalIntake;
 
@@ -103,7 +116,14 @@ export function CalorieCalculatorView({
       totalActivityBurn,
       remainingBudget,
     };
-  }, [todayLog, profile.weightKg, profile.heightCm, calc.targetKcal]);
+  }, [
+    activeDayLog,
+    profile.activePlan,
+    profile.selectedDay,
+    profile.weightKg,
+    profile.heightCm,
+    calc.targetKcal,
+  ]);
 
   return (
     <div className="space-y-8">
@@ -374,22 +394,34 @@ export function CalorieCalculatorView({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
-              Bugünkü Kalori Dengesi ve Ekstra Yiyecek Hesaplayıcı
+              {profile.selectedDay}. Gün ({activeDateLabel}
+              {isViewingToday ? ' · Bugün' : ''}) Kalori Dengesi ve Ek Ürünler
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Tamamladığınız öğünler, ekstra atıştırmalıklar ve yürüyüş/antrenman harcamanız tek tabloda
+              Tamamladığınız öğünler, yalnızca bu güne ait ekstra atıştırmalıklar ve yürüyüş/antrenman harcamanız tek tabloda
             </p>
           </div>
-          {todayLog.extraCalories > 0 && (
-            <button
-              type="button"
-              onClick={onClearExtraFoods}
-              className="inline-flex items-center gap-1.5 text-xs text-slate-500 hover:text-slate-800 self-start"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              Ekstraları Sıfırla
-            </button>
-          )}
+          <div className="flex items-center gap-3 self-start sm:self-center">
+            {!isViewingToday && todayPlanDay && (
+              <button
+                type="button"
+                onClick={onJumpToToday}
+                className="text-xs font-medium text-teal-700 hover:underline whitespace-nowrap"
+              >
+                Bugüne Dön ({todayPlanDay}. Gün)
+              </button>
+            )}
+            {activeDayLog.extraCalories > 0 && (
+              <button
+                type="button"
+                onClick={onClearExtraFoods}
+                className="inline-flex items-center gap-1.5 text-xs text-slate-500 hover:text-slate-800 whitespace-nowrap"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Bu Günü Sıfırla
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
@@ -402,7 +434,7 @@ export function CalorieCalculatorView({
           <div className="border border-slate-200 rounded-lg p-4">
             <span className="text-xs text-slate-500">Ekstra Yiyecekler</span>
             <p className="text-xl font-semibold font-mono-num text-slate-900 mt-1">
-              +{todayLog.extraCalories} kcal
+              +{activeDayLog.extraCalories} kcal
             </p>
           </div>
           <div className="border border-slate-200 rounded-lg p-4">
@@ -433,6 +465,7 @@ export function CalorieCalculatorView({
 
         <div className="space-y-3 pt-4 border-t border-slate-100">
           <SmartExtraFoodForm
+            key={activeDateKey}
             extraItems={extraItems}
             onAddExtraFood={onAddExtraFood}
             onRemoveExtraFood={onRemoveExtraFood}

@@ -12,8 +12,10 @@ import {
 } from 'lucide-react';
 import {
   AgendaDrawer,
+  formatFullDateTr,
   formatHeaderDateLong,
   formatHeaderDateShort,
+  getDateKeyForPlanDay,
   getPlanDayForDate,
   loadProgramStartDate,
   saveProgramStartDate,
@@ -32,7 +34,6 @@ import { WorkoutPlanView } from './components/WorkoutPlanView';
 import { isSupabaseConfigured, supabase } from './lib/supabase';
 import {
   createEmptyDailyLog,
-  getTodayDateKey,
   loadCloudUserData,
   loadLocalState,
   saveCloudDailyLog,
@@ -94,8 +95,8 @@ export default function App() {
   const [reminderSettings, setReminderSettings] = useState<ReminderSettings>(() =>
     loadReminderSettings(),
   );
-  const [programStartDate, setProgramStartDate] = useState<string>(() =>
-    loadProgramStartDate(getTodayDateKey()),
+  const [programStartDate, setProgramStartDate] = useState<string | null>(() =>
+    loadProgramStartDate(),
   );
   const [profile, setProfile] = useState<UserProfile>(initialLocal.profile);
   const [dailyLogs, setDailyLogs] = useState<Record<string, DailyLog>>(
@@ -128,17 +129,37 @@ export default function App() {
     [todayKey, programStartDate],
   );
 
+  // Anchor start date so even before clicking "Start", each day (1..15) maps to a distinct calendar date
+  const effectiveStartDate = programStartDate ?? todayKey;
+
+  const selectedDayDateKey = useMemo(
+    () => getDateKeyForPlanDay(profile.selectedDay, effectiveStartDate),
+    [profile.selectedDay, effectiveStartDate],
+  );
+
   const profileDebounceRef = useRef<number | null>(null);
   const stepSaveDebounceRef = useRef<number | null>(null);
+  const lastAutoSyncedDateRef = useRef<string | null>(null);
   const profileRef = useRef<UserProfile>(profile);
   profileRef.current = profile;
 
   const todayLog: DailyLog = useMemo(() => {
     return (
       dailyLogs[todayKey] ??
-      createEmptyDailyLog(todayKey, profile.selectedDay, profile.activePlan)
+      createEmptyDailyLog(
+        todayKey,
+        todayPlanDayFromAgenda ?? profile.selectedDay,
+        profile.activePlan,
+      )
     );
-  }, [dailyLogs, todayKey, profile.selectedDay, profile.activePlan]);
+  }, [dailyLogs, todayKey, todayPlanDayFromAgenda, profile.selectedDay, profile.activePlan]);
+
+  const activeDayLog: DailyLog = useMemo(() => {
+    return (
+      dailyLogs[selectedDayDateKey] ??
+      createEmptyDailyLog(selectedDayDateKey, profile.selectedDay, profile.activePlan)
+    );
+  }, [dailyLogs, selectedDayDateKey, profile.selectedDay, profile.activePlan]);
 
   // Subscribe to Supabase auth session without running async DB queries inside the auth callback
   useEffect(() => {
@@ -238,6 +259,48 @@ export default function App() {
     [user],
   );
 
+  // Auto-sync selectedDay to today's active plan day once per calendar day when program has started
+  useEffect(() => {
+    if (!programStartDate || !todayPlanDayFromAgenda) return;
+    if (lastAutoSyncedDateRef.current === todayKey) return;
+    lastAutoSyncedDateRef.current = todayKey;
+    if (profileRef.current.selectedDay !== todayPlanDayFromAgenda) {
+      updateProfile({ selectedDay: todayPlanDayFromAgenda });
+    }
+  }, [programStartDate, todayPlanDayFromAgenda, todayKey, updateProfile]);
+
+  const handleStartProgram = useCallback(
+    (startDateKey: string) => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(startDateKey)) return;
+      setProgramStartDate(startDateKey);
+      saveProgramStartDate(startDateKey);
+      const dayForToday = getPlanDayForDate(todayKey, startDateKey);
+      const nextDay = dayForToday ?? 1;
+      lastAutoSyncedDateRef.current = todayKey;
+      updateProfile({ selectedDay: nextDay });
+      setNotice(
+        dayForToday
+          ? `Beslenme planı ${formatFullDateTr(startDateKey)} tarihinden başlatıldı. Bugün ${dayForToday}. Gündesiniz; tüm kayıtlar gün bazlı saklanır.`
+          : `Beslenme planı ${formatFullDateTr(startDateKey)} tarihinden başlatıldı (1. Gün). Tüm kayıtlar ilgili güne kaydedilir.`,
+      );
+    },
+    [todayKey, updateProfile],
+  );
+
+  const handleResetProgramStart = useCallback(() => {
+    setProgramStartDate(null);
+    saveProgramStartDate(null);
+    lastAutoSyncedDateRef.current = null;
+    updateProfile({ selectedDay: 1 });
+    setNotice('Program başlangıç tarihi sıfırlandı. İstediğiniz tarihten yeniden başlatabilirsiniz.');
+  }, [updateProfile]);
+
+  const handleJumpToToday = useCallback(() => {
+    if (todayPlanDayFromAgenda) {
+      updateProfile({ selectedDay: todayPlanDayFromAgenda });
+    }
+  }, [todayPlanDayFromAgenda, updateProfile]);
+
   // Persist daily log updates
   const mutateDailyLog = useCallback(
     (
@@ -246,9 +309,11 @@ export default function App() {
       debounceCloud = false,
     ) => {
       setDailyLogs((prev) => {
+        const inferredDay =
+          getPlanDayForDate(targetDateKey, effectiveStartDate) ?? profile.selectedDay;
         const current =
           prev[targetDateKey] ??
-          createEmptyDailyLog(targetDateKey, profile.selectedDay, profile.activePlan);
+          createEmptyDailyLog(targetDateKey, inferredDay, profile.activePlan);
         const nextLog = updater(current);
         const nextAll = { ...prev, [targetDateKey]: nextLog };
         saveLocalLogs(nextAll);
@@ -272,7 +337,7 @@ export default function App() {
         return nextAll;
       });
     },
-    [profile.selectedDay, profile.activePlan, user],
+    [effectiveStartDate, profile.selectedDay, profile.activePlan, user],
   );
 
   // Check URL deep-link phone sync (?steps=8420&source=ios_health) once on boot
@@ -298,10 +363,9 @@ export default function App() {
 
   const handleToggleMeal = useCallback(
     (slot: MealSlot) => {
-      mutateDailyLog(todayKey, (curr) => {
-        const isSameDayAndPlan =
-          curr.planDay === profile.selectedDay && curr.planId === profile.activePlan;
-        const baseMeals = isSameDayAndPlan ? curr.completedMeals : [];
+      mutateDailyLog(selectedDayDateKey, (curr) => {
+        const isSamePlan = curr.planId === profile.activePlan;
+        const baseMeals = isSamePlan ? curr.completedMeals : [];
         const exists = baseMeals.includes(slot);
         const completedMeals = exists
           ? baseMeals.filter((m) => m !== slot)
@@ -314,24 +378,27 @@ export default function App() {
         };
       });
     },
-    [mutateDailyLog, todayKey, profile.selectedDay, profile.activePlan],
+    [mutateDailyLog, selectedDayDateKey, profile.selectedDay, profile.activePlan],
   );
 
   const handleUpdateWater = useCallback(
     (liters: number) => {
-      mutateDailyLog(todayKey, (curr) => ({
+      mutateDailyLog(selectedDayDateKey, (curr) => ({
         ...curr,
+        planDay: profile.selectedDay,
+        planId: profile.activePlan,
         waterLiters: Math.round(Math.max(0, Math.min(10, liters)) * 100) / 100,
       }));
     },
-    [mutateDailyLog, todayKey],
+    [mutateDailyLog, selectedDayDateKey, profile.selectedDay, profile.activePlan],
   );
 
   const handleUpdateSteps = useCallback(
-    (steps: number, source: StepSource, dateKey = todayKey) => {
+    (steps: number, source: StepSource, explicitDateKey?: string) => {
+      const targetDate = explicitDateKey ?? (source === 'sensor' ? todayKey : selectedDayDateKey);
       const clamped = Math.max(0, Math.min(100000, Math.round(steps)));
       mutateDailyLog(
-        dateKey,
+        targetDate,
         (curr) => ({
           ...curr,
           steps: clamped,
@@ -340,7 +407,7 @@ export default function App() {
         source === 'sensor',
       );
     },
-    [mutateDailyLog, todayKey],
+    [mutateDailyLog, todayKey, selectedDayDateKey],
   );
 
   const handleBulkImportSteps = useCallback(
@@ -421,22 +488,24 @@ export default function App() {
         kcal: cleanKcal,
         timeLabel,
       };
-      mutateDailyLog(todayKey, (curr) => {
+      mutateDailyLog(selectedDayDateKey, (curr) => {
         const nextItems = [...(curr.extraItems ?? []), newItem];
         const nextTotal = Math.min(5000, curr.extraCalories + cleanKcal);
         return {
           ...curr,
+          planDay: profile.selectedDay,
+          planId: profile.activePlan,
           extraItems: nextItems,
           extraCalories: nextTotal,
         };
       });
     },
-    [mutateDailyLog, todayKey],
+    [mutateDailyLog, selectedDayDateKey, profile.selectedDay, profile.activePlan],
   );
 
   const handleRemoveExtraFood = useCallback(
     (itemId: string) => {
-      mutateDailyLog(todayKey, (curr) => {
+      mutateDailyLog(selectedDayDateKey, (curr) => {
         const existing = curr.extraItems ?? [];
         const target = existing.find((it) => it.id === itemId);
         const nextItems = existing.filter((it) => it.id !== itemId);
@@ -450,29 +519,31 @@ export default function App() {
         };
       });
     },
-    [mutateDailyLog, todayKey],
+    [mutateDailyLog, selectedDayDateKey],
   );
 
   const handleClearExtraFoods = useCallback(() => {
-    mutateDailyLog(todayKey, (curr) => ({
+    mutateDailyLog(selectedDayDateKey, (curr) => ({
       ...curr,
       extraItems: [],
       extraCalories: 0,
     }));
-  }, [mutateDailyLog, todayKey]);
+  }, [mutateDailyLog, selectedDayDateKey]);
 
   const handleToggleWorkoutComplete = useCallback(
     (code: WorkoutCode) => {
-      mutateDailyLog(todayKey, (curr) => {
+      mutateDailyLog(selectedDayDateKey, (curr) => {
         const alreadySame = curr.workoutCompleted && curr.workoutCode === code;
         return {
           ...curr,
+          planDay: profile.selectedDay,
+          planId: profile.activePlan,
           workoutCompleted: !alreadySame,
           workoutCode: alreadySame ? '' : code,
         };
       });
     },
-    [mutateDailyLog, todayKey],
+    [mutateDailyLog, selectedDayDateKey, profile.selectedDay, profile.activePlan],
   );
 
   const mutatePantryItem = useCallback(
@@ -642,7 +713,11 @@ export default function App() {
               ·
             </span>
             <span className="hidden sm:inline font-mono-num text-teal-700 font-semibold">
-              {todayPlanDayFromAgenda ?? profile.selectedDay}. Gün
+              {programStartDate
+                ? todayPlanDayFromAgenda
+                  ? `${todayPlanDayFromAgenda}. Gün`
+                  : `${profile.selectedDay}. Gün`
+                : 'Başlatılmadı'}
             </span>
           </button>
 
@@ -704,10 +779,19 @@ export default function App() {
             <MealPlanView
               activePlan={profile.activePlan}
               selectedDay={profile.selectedDay}
-              todayLog={todayLog}
+              selectedDayDateKey={selectedDayDateKey}
+              todayKey={todayKey}
+              programStartDate={programStartDate}
+              effectiveStartDate={effectiveStartDate}
+              todayPlanDay={todayPlanDayFromAgenda}
+              dayLog={activeDayLog}
+              allLogs={dailyLogs}
               pantry={pantry}
               onSelectPlan={(plan: PlanId) => updateProfile({ activePlan: plan })}
               onSelectDay={(day: number) => updateProfile({ selectedDay: day })}
+              onStartProgram={handleStartProgram}
+              onResetProgramStart={handleResetProgramStart}
+              onJumpToToday={handleJumpToToday}
               onToggleMeal={handleToggleMeal}
               onUpdateWater={handleUpdateWater}
               onAddExtraFood={handleAddExtraFood}
@@ -736,8 +820,11 @@ export default function App() {
             <WalkingTrackerView
               profile={profile}
               todayKey={todayKey}
-              todayLog={todayLog}
+              activeDateKey={selectedDayDateKey}
+              activeDayLog={activeDayLog}
+              todayPlanDay={todayPlanDayFromAgenda}
               allLogs={dailyLogs}
+              onJumpToToday={handleJumpToToday}
               onUpdateSteps={handleUpdateSteps}
               onBulkImportSteps={handleBulkImportSteps}
               onUpdateStepGoal={(goal) => updateProfile({ dailyStepGoal: goal })}
@@ -747,7 +834,11 @@ export default function App() {
           {section === 'calculator' && (
             <CalorieCalculatorView
               profile={profile}
-              todayLog={todayLog}
+              todayKey={todayKey}
+              activeDateKey={selectedDayDateKey}
+              activeDayLog={activeDayLog}
+              todayPlanDay={todayPlanDayFromAgenda}
+              onJumpToToday={handleJumpToToday}
               onUpdateProfile={updateProfile}
               onAddExtraFood={handleAddExtraFood}
               onRemoveExtraFood={handleRemoveExtraFood}
@@ -761,8 +852,13 @@ export default function App() {
 
           {section === 'workout' && (
             <WorkoutPlanView
-              todayLog={todayLog}
+              selectedDay={profile.selectedDay}
+              todayKey={todayKey}
+              activeDateKey={selectedDayDateKey}
+              activeDayLog={activeDayLog}
+              todayPlanDay={todayPlanDayFromAgenda}
               initialSessionCode={workoutJumpCode}
+              onJumpToToday={handleJumpToToday}
               onToggleWorkoutComplete={handleToggleWorkoutComplete}
             />
           )}
@@ -802,10 +898,7 @@ export default function App() {
         onClose={() => setAgendaOpen(false)}
         todayKey={todayKey}
         programStartDate={programStartDate}
-        onChangeProgramStartDate={(nextDate) => {
-          setProgramStartDate(nextDate);
-          saveProgramStartDate(nextDate);
-        }}
+        onStartProgram={handleStartProgram}
         activePlan={profile.activePlan}
         selectedPlanDay={profile.selectedDay}
         dailyLogs={dailyLogs}

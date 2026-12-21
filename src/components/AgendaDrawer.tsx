@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   CalendarDays,
   Check,
@@ -50,25 +50,48 @@ export function formatHeaderDateShort(date: Date): string {
   return `${datePart} · ${capWeekday}`;
 }
 
-export function loadProgramStartDate(fallbackTodayKey: string): string {
+export function formatShortDayMonth(dateKey: string): string {
+  return new Intl.DateTimeFormat('tr-TR', {
+    day: 'numeric',
+    month: 'short',
+  }).format(parseDateKey(dateKey));
+}
+
+export function formatFullDateTr(dateKey: string): string {
+  return new Intl.DateTimeFormat('tr-TR', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  }).format(parseDateKey(dateKey));
+}
+
+export function loadProgramStartDate(): string | null {
   try {
     const saved = localStorage.getItem(LS_START_DATE_KEY);
     if (saved && /^\d{4}-\d{2}-\d{2}$/.test(saved)) return saved;
   } catch {
     // ignore storage errors
   }
-  return fallbackTodayKey;
+  return null;
 }
 
-export function saveProgramStartDate(dateKey: string): void {
+export function saveProgramStartDate(dateKey: string | null): void {
   try {
-    localStorage.setItem(LS_START_DATE_KEY, dateKey);
+    if (!dateKey) {
+      localStorage.removeItem(LS_START_DATE_KEY);
+    } else {
+      localStorage.setItem(LS_START_DATE_KEY, dateKey);
+    }
   } catch {
     // ignore storage errors
   }
 }
 
-export function getPlanDayForDate(dateKey: string, startDateKey: string): number | null {
+export function getPlanDayForDate(
+  dateKey: string,
+  startDateKey: string | null,
+): number | null {
+  if (!startDateKey) return null;
   const target = parseDateKey(dateKey);
   const start = parseDateKey(startDateKey);
   const diffDays = Math.round((target.getTime() - start.getTime()) / (1000 * 60 * 60 * 24));
@@ -76,12 +99,18 @@ export function getPlanDayForDate(dateKey: string, startDateKey: string): number
   return diffDays + 1;
 }
 
+export function getDateKeyForPlanDay(planDay: number, startDateKey: string): string {
+  const start = parseDateKey(startDateKey);
+  start.setDate(start.getDate() + (planDay - 1));
+  return formatDateKey(start);
+}
+
 interface AgendaDrawerProps {
   open: boolean;
   onClose: () => void;
   todayKey: string;
-  programStartDate: string;
-  onChangeProgramStartDate: (dateKey: string) => void;
+  programStartDate: string | null;
+  onStartProgram: (dateKey: string) => void;
   activePlan: PlanId;
   selectedPlanDay: number;
   dailyLogs: Record<string, DailyLog>;
@@ -95,7 +124,7 @@ export function AgendaDrawer({
   onClose,
   todayKey,
   programStartDate,
-  onChangeProgramStartDate,
+  onStartProgram,
   activePlan,
   selectedPlanDay,
   dailyLogs,
@@ -107,6 +136,13 @@ export function AgendaDrawer({
   const [viewYear, setViewYear] = useState(todayDate.getFullYear());
   const [viewMonth, setViewMonth] = useState(todayDate.getMonth());
   const [focusedDateKey, setFocusedDateKey] = useState(todayKey);
+  const [draftStartDate, setDraftStartDate] = useState(programStartDate ?? todayKey);
+
+  useEffect(() => {
+    if (open) {
+      setDraftStartDate(programStartDate ?? todayKey);
+    }
+  }, [open, programStartDate, todayKey]);
 
   const plan = MEAL_PLANS[activePlan];
 
@@ -306,22 +342,32 @@ export function AgendaDrawer({
             </div>
 
             {/* Program Start Date Control & Legend */}
-            <div className="pt-4 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <label className="flex items-center gap-2 text-xs text-slate-600">
-                <span className="font-medium text-slate-700 whitespace-nowrap">
-                  Program Başlangıç Tarihi:
-                </span>
-                <input
-                  type="date"
-                  value={programStartDate}
-                  onChange={(e) => {
-                    if (e.target.value) {
-                      onChangeProgramStartDate(e.target.value);
-                    }
-                  }}
-                  className="font-mono-num text-xs px-2.5 py-1.5 border border-slate-200 rounded-lg bg-white text-slate-900 focus:outline-none focus:border-teal-600"
-                />
-              </label>
+            <div className="pt-4 border-t border-slate-200 flex flex-col gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="flex items-center gap-2 text-xs text-slate-600">
+                  <span className="font-medium text-slate-700 whitespace-nowrap">
+                    Program Başlangıç Tarihi:
+                  </span>
+                  <input
+                    type="date"
+                    value={draftStartDate}
+                    onChange={(e) => {
+                      if (e.target.value) {
+                        setDraftStartDate(e.target.value);
+                      }
+                    }}
+                    className="font-mono-num text-xs px-2.5 py-1.5 border border-slate-200 rounded-lg bg-white text-slate-900 focus:outline-none focus:border-teal-600"
+                  />
+                </label>
+
+                <button
+                  type="button"
+                  onClick={() => onStartProgram(draftStartDate)}
+                  className="px-3 py-1.5 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  {programStartDate ? 'Başlangıç Tarihini Güncelle' : 'Bu Tarihten Başlat'}
+                </button>
+              </div>
 
               <div className="flex items-center gap-3 text-[11px] text-slate-500">
                 <span className="inline-flex items-center gap-1">
@@ -345,7 +391,11 @@ export function AgendaDrawer({
             <div className="space-y-1">
               <p className="text-xs font-medium text-teal-700">
                 {focusedDateKey === todayKey ? 'Bugünün Ajandası' : 'Seçili Gün Özeti'}
-                {focusedPlanDay ? ` · ${focusedPlanDay}. Gün / 15` : ' · 15 Günlük Aralık Dışı'}
+                {focusedPlanDay
+                  ? ` · ${focusedPlanDay}. Gün / 15`
+                  : programStartDate
+                    ? ' · 15 Günlük Aralık Dışı'
+                    : ' · Plan Henüz Başlatılmadı'}
               </p>
               <h3 className="text-base font-semibold text-slate-900">
                 {formatHeaderDateLong(focusedDate)}
@@ -362,11 +412,17 @@ export function AgendaDrawer({
               </div>
               <p className="text-sm font-medium text-slate-900">{focusedSchedule.plan}</p>
 
-              <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-100 text-xs">
+              <div className="grid grid-cols-4 gap-2 pt-2 border-t border-slate-100 text-xs">
                 <div>
                   <span className="text-slate-400 block">Öğün</span>
                   <span className="font-mono-num font-semibold text-slate-900">
                     {focusedLog?.completedMeals.length ?? 0}/4
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-400 block">Ekstra</span>
+                  <span className="font-mono-num font-semibold text-amber-700">
+                    +{focusedLog?.extraCalories ?? 0}
                   </span>
                 </div>
                 <div>
@@ -412,8 +468,9 @@ export function AgendaDrawer({
               </div>
             ) : (
               <div className="bg-white border border-slate-200 rounded-lg p-4 text-xs text-slate-500 leading-relaxed">
-                Bu tarih mevcut 15 günlük program aralığının dışında. Program başlangıç tarihini
-                soldan değiştirerek 15 günlük planı istediğiniz tarihe hizalayabilirsiniz.
+                {programStartDate
+                  ? 'Bu tarih mevcut 15 günlük program aralığının dışında. Program başlangıç tarihini soldan değiştirerek 15 günlük planı istediğiniz tarihe hizalayabilirsiniz.'
+                  : 'Beslenme planını henüz başlatmadınız. Soldan başlangıç tarihini seçip "Bu Tarihten Başlat" butonuna basarak 15 günlük takvimi oluşturabilirsiniz.'}
               </div>
             )}
 

@@ -22,12 +22,16 @@ import {
 import { WEEKLY_WALKING_SCHEDULE } from '../data/workouts';
 import type { DailyLog, StepSource, UserProfile } from '../types';
 import { estimateWalkingMetrics, parseHealthStepFile } from '../utils/healthSync';
+import { formatFullDateTr } from './AgendaDrawer';
 
 interface WalkingTrackerViewProps {
   profile: UserProfile;
   todayKey: string;
-  todayLog: DailyLog;
+  activeDateKey: string;
+  activeDayLog: DailyLog;
+  todayPlanDay: number | null;
   allLogs: Record<string, DailyLog>;
+  onJumpToToday: () => void;
   onUpdateSteps: (steps: number, source: StepSource, dateKey?: string) => void;
   onBulkImportSteps: (records: Record<string, number>) => void;
   onUpdateStepGoal: (goal: number) => void;
@@ -46,17 +50,24 @@ const SOURCE_LABELS: Record<StepSource, string> = {
 export function WalkingTrackerView({
   profile,
   todayKey,
-  todayLog,
+  activeDateKey,
+  activeDayLog,
+  todayPlanDay,
   allLogs,
+  onJumpToToday,
   onUpdateSteps,
   onBulkImportSteps,
   onUpdateStepGoal,
 }: WalkingTrackerViewProps) {
   const [phoneTab, setPhoneTab] = useState<PhoneTab>('sensor');
-  const [manualInput, setManualInput] = useState(String(todayLog.steps));
+  const [manualInput, setManualInput] = useState(String(activeDayLog.steps));
   const [goalInput, setGoalInput] = useState(String(profile.dailyStepGoal));
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [importFeedback, setImportFeedback] = useState<string | null>(null);
+
+  const isViewingToday = activeDateKey === todayKey;
+  const activeDateLabel = formatFullDateTr(activeDateKey);
+  const realTodaySteps = allLogs[todayKey]?.steps ?? 0;
 
   // Live DeviceMotion Pedometer State
   const [sensorActive, setSensorActive] = useState(false);
@@ -68,12 +79,12 @@ export function WalkingTrackerView({
 
   const lastStepTimestampRef = useRef<number>(0);
   const gravityRef = useRef<number>(9.81);
-  const baseStepsAtStartRef = useRef<number>(todayLog.steps);
+  const baseStepsAtStartRef = useRef<number>(realTodaySteps);
   const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
 
   useEffect(() => {
-    setManualInput(String(todayLog.steps));
-  }, [todayLog.steps]);
+    setManualInput(String(activeDayLog.steps));
+  }, [activeDayLog.steps, activeDateKey]);
 
   useEffect(() => {
     setGoalInput(String(profile.dailyStepGoal));
@@ -169,24 +180,24 @@ export function WalkingTrackerView({
       }
     }
 
-    baseStepsAtStartRef.current = todayLog.steps;
+    baseStepsAtStartRef.current = realTodaySteps;
     setSensorStepsSession(0);
     setSensorActive(true);
     setSensorStatus(
-      'Canlı adımsayar aktif. Telefonunuz cebinizde veya elinizde yürürken adımlarınız otomatik eklenir.',
+      'Canlı adımsayar aktif. Telefonunuz cebinizde veya elinizde yürürken adımlarınız bugünün kaydına otomatik eklenir.',
     );
   }
 
   const metrics = useMemo(
-    () => estimateWalkingMetrics(todayLog.steps, profile.weightKg, profile.heightCm),
-    [todayLog.steps, profile.weightKg, profile.heightCm],
+    () => estimateWalkingMetrics(activeDayLog.steps, profile.weightKg, profile.heightCm),
+    [activeDayLog.steps, profile.weightKg, profile.heightCm],
   );
 
   const progressPct = Math.min(
     100,
-    Math.round((todayLog.steps / Math.max(1, profile.dailyStepGoal)) * 100),
+    Math.round((activeDayLog.steps / Math.max(1, profile.dailyStepGoal)) * 100),
   );
-  const remainingSteps = Math.max(0, profile.dailyStepGoal - todayLog.steps);
+  const remainingSteps = Math.max(0, profile.dailyStepGoal - activeDayLog.steps);
 
   // Build 10-day chart data ending today
   const chartData = useMemo(() => {
@@ -267,10 +278,31 @@ export function WalkingTrackerView({
           </p>
         </div>
 
-        <div className="flex items-center gap-2 text-xs text-slate-500">
-          <span>Son kaynak:</span>
-          <span className="font-medium text-slate-800">
-            {SOURCE_LABELS[todayLog.stepSource]}
+        <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500">
+          <span>
+            Kayıt günü:{' '}
+            <strong className="text-slate-900">
+              {profile.selectedDay}. Gün · {activeDateLabel}
+              {isViewingToday ? ' (Bugün)' : ''}
+            </strong>
+          </span>
+          {!isViewingToday && todayPlanDay && (
+            <button
+              type="button"
+              onClick={onJumpToToday}
+              className="font-medium text-teal-700 hover:underline"
+            >
+              Bugüne Dön
+            </button>
+          )}
+          <span aria-hidden="true" className="text-slate-300">
+            ·
+          </span>
+          <span>
+            Kaynak:{' '}
+            <strong className="font-medium text-slate-800">
+              {SOURCE_LABELS[activeDayLog.stepSource]}
+            </strong>
           </span>
         </div>
       </div>
@@ -279,12 +311,14 @@ export function WalkingTrackerView({
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between gap-3">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-500">Bugünkü Adım</span>
+            <span className="text-xs font-medium text-slate-500">
+              {isViewingToday ? 'Bugünkü Adım' : `${profile.selectedDay}. Gün Adımı`}
+            </span>
             <Footprints className="w-4 h-4 text-teal-700" />
           </div>
           <div className="flex items-baseline gap-2">
             <span className="text-3xl font-semibold font-mono-num text-slate-900">
-              {todayLog.steps.toLocaleString('tr-TR')}
+              {activeDayLog.steps.toLocaleString('tr-TR')}
             </span>
             <span className="text-xs font-mono-num text-slate-400">
               / {profile.dailyStepGoal.toLocaleString('tr-TR')}
@@ -576,7 +610,7 @@ export function WalkingTrackerView({
                   <button
                     key={inc}
                     type="button"
-                    onClick={() => onUpdateSteps(todayLog.steps + inc, 'manual')}
+                    onClick={() => onUpdateSteps(activeDayLog.steps + inc, 'manual', activeDateKey)}
                     className="py-2 px-3 text-xs font-mono-num font-medium text-slate-700 bg-slate-50 border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors"
                   >
                     +{inc.toLocaleString('tr-TR')}
