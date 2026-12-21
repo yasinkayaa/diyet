@@ -171,7 +171,64 @@ create policy "pantry_checks_delete_own"
   on public.pantry_checks for delete
   using (auth.uid() = user_id);
 
--- 6. Oturum açan kullanıcılar için tablo yetkileri ve PostgREST şema yenileme
+-- 6. Arka plan Web Push bildirim abonelikleri (uygulama kapalıyken bildirim için)
+create table if not exists public.push_subscriptions (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  endpoint text not null
+    check (char_length(endpoint) between 20 and 2048 and endpoint ~ '^https://'),
+  p256dh text not null
+    check (char_length(p256dh) between 20 and 512),
+  auth text not null
+    check (char_length(auth) between 10 and 256),
+  timezone text not null default 'Europe/Istanbul'
+    check (char_length(timezone) between 3 and 64),
+  reminder_settings jsonb not null default '{}'::jsonb,
+  sent_log jsonb not null default '{}'::jsonb,
+  enabled boolean not null default true,
+  created_at timestamptz not null default timezone('utc', now()),
+  updated_at timestamptz not null default timezone('utc', now()),
+  unique (user_id, endpoint)
+);
+
+drop trigger if exists trg_push_subscriptions_updated_at on public.push_subscriptions;
+create trigger trg_push_subscriptions_updated_at
+  before update on public.push_subscriptions
+  for each row execute function public.set_updated_at();
+
+create index if not exists idx_push_subscriptions_enabled
+  on public.push_subscriptions (enabled)
+  where enabled = true;
+
+alter table public.push_subscriptions enable row level security;
+
+drop policy if exists "push_subscriptions_select_own" on public.push_subscriptions;
+create policy "push_subscriptions_select_own"
+  on public.push_subscriptions for select
+  using (auth.uid() = user_id);
+
+drop policy if exists "push_subscriptions_insert_own" on public.push_subscriptions;
+create policy "push_subscriptions_insert_own"
+  on public.push_subscriptions for insert
+  with check (auth.uid() = user_id);
+
+drop policy if exists "push_subscriptions_update_own" on public.push_subscriptions;
+create policy "push_subscriptions_update_own"
+  on public.push_subscriptions for update
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
+
+drop policy if exists "push_subscriptions_delete_own" on public.push_subscriptions;
+create policy "push_subscriptions_delete_own"
+  on public.push_subscriptions for delete
+  using (auth.uid() = user_id);
+
+-- 7. Oturum açan kullanıcılar için tablo yetkileri ve PostgREST şema yenileme
 grant usage on schema public to authenticated;
-grant select, insert, update, delete on table public.user_profiles, public.daily_logs, public.pantry_checks to authenticated;
+grant select, insert, update, delete on table
+  public.user_profiles,
+  public.daily_logs,
+  public.pantry_checks,
+  public.push_subscriptions
+to authenticated;
 notify pgrst, 'reload schema';

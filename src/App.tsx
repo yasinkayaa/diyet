@@ -61,6 +61,7 @@ import {
   saveReminderSettings,
   type ReminderSettings,
 } from './utils/reminders';
+import { syncPushSettingsToCloud } from './utils/webPush';
 
 type ActiveSection = 'meals' | 'market' | 'walking' | 'calculator' | 'workout';
 
@@ -917,10 +918,15 @@ export default function App() {
       <MobileAppAndRemindersModal
         open={remindersModalOpen}
         onClose={() => setRemindersModalOpen(false)}
+        userId={user?.id ?? null}
+        onOpenAuth={() => setAuthModalOpen(true)}
         settings={reminderSettings}
         onUpdateSettings={(next) => {
           setReminderSettings(next);
           saveReminderSettings(next);
+          if (user?.id) {
+            void syncPushSettingsToCloud(user.id, next);
+          }
         }}
         onNotify={(msg) => setNotice(msg)}
       />

@@ -1,10 +1,14 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Bell,
+  BellOff,
   BellRing,
   CalendarPlus,
   Check,
+  CloudLightning,
   Download,
+  Loader2,
+  LogIn,
   RotateCcw,
   Smartphone,
   WifiOff,
@@ -17,10 +21,20 @@ import {
   downloadRemindersIcs,
   type ReminderSettings,
 } from '../utils/reminders';
+import {
+  getBrowserPushSubscription,
+  isVapidConfigured,
+  isWebPushSupported,
+  sendServerTestPush,
+  subscribeToBackgroundPush,
+  unsubscribeFromBackgroundPush,
+} from '../utils/webPush';
 
 interface MobileAppAndRemindersModalProps {
   open: boolean;
   onClose: () => void;
+  userId: string | null;
+  onOpenAuth: () => void;
   settings: ReminderSettings;
   onUpdateSettings: (next: ReminderSettings) => void;
   onNotify: (msg: string) => void;
@@ -29,6 +43,8 @@ interface MobileAppAndRemindersModalProps {
 export function MobileAppAndRemindersModal({
   open,
   onClose,
+  userId,
+  onOpenAuth,
   settings,
   onUpdateSettings,
   onNotify,
@@ -40,10 +56,81 @@ export function MobileAppAndRemindersModal({
       : 'default',
   );
   const [testing, setTesting] = useState(false);
+  const [pushSubscribed, setPushSubscribed] = useState(false);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [serverTesting, setServerTesting] = useState(false);
+  const [pushFeedback, setPushFeedback] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    void getBrowserPushSubscription().then((sub) => {
+      if (active) setPushSubscribed(Boolean(sub));
+    });
+    return () => {
+      active = false;
+    };
+  }, [open, userId]);
 
   if (!open) return null;
 
   const supportsNotifications = typeof window !== 'undefined' && 'Notification' in window;
+  const pushSupported = isWebPushSupported();
+
+  async function handleEnableBackgroundPush() {
+    if (!userId) {
+      onClose();
+      onOpenAuth();
+      return;
+    }
+    setPushBusy(true);
+    setPushFeedback(null);
+    try {
+      const res = await subscribeToBackgroundPush(userId, settings);
+      if (res.ok) {
+        setPushSubscribed(true);
+        setPermission('granted');
+        setPushFeedback('Bu cihaz arka plan push bildirimlerine başarıyla kaydedildi.');
+        onNotify('Arka plan bildirimleri aktif! Uygulama kapalıyken de bildirim alacaksınız.');
+      } else {
+        setPushFeedback(res.error);
+      }
+    } finally {
+      setPushBusy(false);
+    }
+  }
+
+  async function handleDisableBackgroundPush() {
+    if (!userId) return;
+    setPushBusy(true);
+    setPushFeedback(null);
+    try {
+      const res = await unsubscribeFromBackgroundPush(userId);
+      if (res.ok) {
+        setPushSubscribed(false);
+        setPushFeedback('Bu cihaz için arka plan push bildirimleri kapatıldı.');
+      } else {
+        setPushFeedback(res.error);
+      }
+    } finally {
+      setPushBusy(false);
+    }
+  }
+
+  async function handleServerTestPush() {
+    setServerTesting(true);
+    setPushFeedback(null);
+    try {
+      const res = await sendServerTestPush();
+      if (res.ok) {
+        setPushFeedback('Sunucudan gerçek push bildirimi gönderildi! Birkaç saniye içinde cihazınıza ulaşacaktır.');
+      } else {
+        setPushFeedback(res.error);
+      }
+    } finally {
+      setServerTesting(false);
+    }
+  }
 
   async function handleRequestPermission() {
     if (!supportsNotifications) {
@@ -218,6 +305,103 @@ export function MobileAppAndRemindersModal({
                 Tarayıcı bildirim izni engellenmiş. Adres çubuğundaki kilit/ayar simgesinden veya telefon ayarlarından bildirimlere izin verebilirsiniz.
               </p>
             )}
+
+            {/* Background Web Push Card (Works even when app is closed) */}
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+                    <CloudLightning className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+                    Arka Plan Push Bildirimleri (Uygulama Kapalıyken)
+                  </div>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    Sunucu her 15 dakikada bir tamamlanmamış görevlerinizi kontrol edip telefon kilitliyken bile doğrudan bildirim yollar.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {!userId ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenAuth();
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors whitespace-nowrap"
+                    >
+                      <LogIn className="w-3.5 h-3.5" />
+                      Giriş Yap ve Aç
+                    </button>
+                  ) : pushSubscribed ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={serverTesting}
+                        onClick={handleServerTestPush}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-800 bg-white border border-teal-200 hover:bg-teal-50 rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
+                      >
+                        {serverTesting ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <BellRing className="w-3.5 h-3.5" />
+                        )}
+                        Sunucu Testi
+                      </button>
+                      <button
+                        type="button"
+                        disabled={pushBusy}
+                        onClick={handleDisableBackgroundPush}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-200 hover:text-rose-700 hover:border-rose-200 rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
+                      >
+                        <BellOff className="w-3.5 h-3.5" />
+                        Kapat
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={pushBusy || !pushSupported || !isVapidConfigured}
+                      onClick={handleEnableBackgroundPush}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
+                    >
+                      {pushBusy ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <CloudLightning className="w-3.5 h-3.5" />
+                      )}
+                      Arka Planı Aktifleştir
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {pushSubscribed && (
+                <p className="text-xs font-medium text-emerald-700 flex items-center gap-1.5">
+                  <Check className="w-3.5 h-3.5" />
+                  Bu cihaz arka plan push bildirimlerine kayıtlı. Saat değişiklikleriniz sunucuyla otomatik eşitlenir.
+                </p>
+              )}
+
+              {!pushSupported && (
+                <p className="text-xs text-slate-500">
+                  {isIOS
+                    ? 'iPhone’da arka plan push bildirimi için önce Safari → Paylaş → Ana Ekrana Ekle adımıyla kurup ana ekrandaki ikondan açmanız gerekir (iOS 16.4+).'
+                    : 'Bu tarayıcı Web Push API desteklemiyor.'}
+                </p>
+              )}
+
+              {pushSupported && !isVapidConfigured && (
+                <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                  Arka plan push sunucusu hazır; aktif olması için Vercel ortam değişkenlerine <code>VITE_VAPID_PUBLIC_KEY</code>, <code>VAPID_PRIVATE_KEY</code>, <code>SUPABASE_SERVICE_ROLE_KEY</code> ve <code>CRON_SECRET</code> değerlerini ekleyip yeniden yayınlayın.
+                </p>
+              )}
+
+              {pushFeedback && (
+                <p className="text-xs text-slate-700 bg-white border border-slate-200 rounded-lg px-3 py-2">
+                  {pushFeedback}
+                </p>
+              )}
+            </div>
 
             {/* Reminder Schedule Rules (Chronological Daily & Weekly Flow) */}
             <div className="space-y-2.5">
