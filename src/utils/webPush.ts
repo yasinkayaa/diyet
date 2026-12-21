@@ -212,7 +212,7 @@ export async function sendServerTestPush(): Promise<
         ok: false,
         error:
           body.error ||
-          'Sunucu test bildirimi gönderilemedi. Vercel ortam değişkenlerini (VAPID_PRIVATE_KEY ve SUPABASE_SERVICE_ROLE_KEY) kontrol edin.',
+          `Sunucu test bildirimi gönderilemedi (HTTP ${res.status}). Vercel ortam değişkenlerini kontrol edip yeniden yayınlayın.`,
       };
     }
     return { ok: true, delivered: body.delivered ?? 1 };

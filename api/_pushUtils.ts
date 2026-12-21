@@ -1,6 +1,12 @@
 import crypto from 'node:crypto';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import webpush from 'web-push';
+import * as webpushNamespace from 'web-push';
+
+const webpushModule =
+  (webpushNamespace as unknown as { default?: typeof webpushNamespace }).default ??
+  webpushNamespace;
+
+export const webpush = webpushModule;
 
 export interface ServerReminderSettings {
   enabled: boolean;
@@ -115,14 +121,17 @@ export function safeEqualSecret(provided: string, expected: string): boolean {
   return crypto.timingSafeEqual(a, b);
 }
 
+function cleanEnv(val: string | undefined): string {
+  return (val || '').trim().replace(/^["']|["']$/g, '').trim();
+}
+
 export function getSupabaseAdmin(): SupabaseClient | null {
-  const url = (
+  const url = cleanEnv(
     process.env.SUPABASE_URL ||
-    process.env.VITE_SUPABASE_URL ||
-    process.env.NEXT_PUBLIC_SUPABASE_URL ||
-    ''
-  ).trim();
-  const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+      process.env.VITE_SUPABASE_URL ||
+      process.env.NEXT_PUBLIC_SUPABASE_URL,
+  );
+  const serviceKey = cleanEnv(process.env.SUPABASE_SERVICE_ROLE_KEY);
   if (!url || !serviceKey) return null;
   return createClient(url, serviceKey, {
     auth: { autoRefreshToken: false, persistSession: false },
@@ -130,14 +139,13 @@ export function getSupabaseAdmin(): SupabaseClient | null {
 }
 
 export function configureWebPush(): { ok: true } | { ok: false; reason: string } {
-  const publicKey = (
+  const publicKey = cleanEnv(
     process.env.VAPID_PUBLIC_KEY ||
-    process.env.VITE_VAPID_PUBLIC_KEY ||
-    process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY ||
-    ''
-  ).trim();
-  const privateKey = (process.env.VAPID_PRIVATE_KEY || '').trim();
-  const subject = (process.env.VAPID_SUBJECT || 'mailto:destek@fitplan15.app').trim();
+      process.env.VITE_VAPID_PUBLIC_KEY ||
+      process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY,
+  );
+  const privateKey = cleanEnv(process.env.VAPID_PRIVATE_KEY);
+  const subject = cleanEnv(process.env.VAPID_SUBJECT) || 'mailto:destek@fitplan15.app';
 
   if (!publicKey || !privateKey) {
     return {
@@ -146,8 +154,16 @@ export function configureWebPush(): { ok: true } | { ok: false; reason: string }
     };
   }
 
-  webpush.setVapidDetails(subject, publicKey, privateKey);
-  return { ok: true };
+  try {
+    webpush.setVapidDetails(subject, publicKey, privateKey);
+    return { ok: true };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Geçersiz VAPID anahtar formatı';
+    return {
+      ok: false,
+      reason: `VAPID anahtarları geçersiz görünüyor (${msg}). Public ve Private anahtarların doğru kopyalandığından emin olun.`,
+    };
+  }
 }
 
 export function getLocalTimeParts(now: Date, timeZone: string): {
